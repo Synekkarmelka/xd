@@ -540,4 +540,4 @@ async def on_ready():
     await bot.change_presence(status=discord.Status.online, activity=discord.CustomActivity(name="Gram na Vesper RP"))
     print(f"✅ Bot Synek online as {bot.user}")
 
-bot.run(os.getenv("DISCORD_TOKEN"))
+bot.run(os.getenv("DISCORD"))
