@@ -7,6 +7,8 @@ import psycopg2
 import aiohttp
 import random
 import string
+import re
+import html
 
 try:
     from dotenv import load_dotenv
@@ -45,13 +47,18 @@ EMOJI_KASA = "💸"
 
 # ==========================================================
 
-# Baza słów do generowania zdań weryfikacyjnych Roblox
-PHRASE_PARTS_1 = ["I ate", "My friend bought", "Someone found", "We saw", "A player delivered"]
-PHRASE_PARTS_2 = ["two sweet pancakes", "three fresh apples", "a shiny coin", "four warm donuts"]
-PHRASE_PARTS_3 = ["earlier today", "yesterday afternoon", "in the city center", "near the store"]
-
+# Bezpieczny generator kodów weryfikacyjnych (niewrażliwy na hashtagi Robloxa)
 def generate_verification_phrase():
-    return f"{random.choice(PHRASE_PARTS_1)} {random.choice(PHRASE_PARTS_2)} {random.choice(PHRASE_PARTS_3)}"
+    return f"PolacyRP-{random.randint(100000, 999999)}"
+
+# Funkcja czyszcząca tekst z czcionek, spacji i znaków specjalnych
+def clean_text(text):
+    if not text:
+        return ""
+    text = html.unescape(text)
+    # Pozostawia tylko standardowe litery i cyfry (usuwa emoji, znaki specjalne, formatowanie)
+    text = re.sub(r'[^a-zA-Z0-9]', '', text)
+    return text.lower().strip()
 
 # --- API ROBLOX ---
 async def get_roblox_user_info(roblox_input):
@@ -71,7 +78,6 @@ async def get_roblox_user_info(roblox_input):
         if not user_id:
             return None, None, None, None
 
-        # Pobieranie miniatury
         avatar_url = None
         async with session.get(f"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={user_id}&size=150x150&format=Png") as resp:
             if resp.status == 200:
@@ -79,7 +85,6 @@ async def get_roblox_user_info(roblox_input):
                 if "data" in thumb_data and thumb_data["data"]:
                     avatar_url = thumb_data["data"][0]["imageUrl"]
 
-        # Pobieranie opisu (About me)
         about_me = ""
         async with session.get(f"https://users.roblox.com/v1/users/{user_id}") as resp:
             if resp.status == 200:
@@ -145,7 +150,10 @@ class RobloxVerifyCheckView(discord.ui.View):
         await interaction.response.defer(ephemeral=True)
         _, _, avatar_url, about_me = await get_roblox_user_info(self.roblox_input)
         
-        if self.expected_phrase.lower() in about_me.lower():
+        cleaned_about = clean_text(about_me)
+        cleaned_expected = clean_text(self.expected_phrase)
+
+        if cleaned_expected in cleaned_about:
             role = interaction.guild.get_role(ID_ROLA_ZWERYFIKOWANY)
             if role:
                 await interaction.user.add_roles(role)
@@ -161,7 +169,11 @@ class RobloxVerifyCheckView(discord.ui.View):
             await interaction.followup.send(embed=embed, ephemeral=True)
         else:
             await interaction.followup.send(
-                f"❌ W Twoim opisie 'About me' nie znaleziono wymaganego tekstu!\nUpewnij się, że wkleiłeś i zapisałeś:\n```\n{self.expected_phrase}\n```\nGdy zapiszesz zmiany na profilu Roblox, kliknij ponownie przycisk **Sprawdź**.",
+                f"❌ **Nie znaleziono kodu w Twoim opisie Roblox!**\n\n"
+                f"**Oczekiwano:**\n`{self.expected_phrase}`\n\n"
+                f"**Bot odczytał z profilu:**\n"
+                f"```\n{about_me if about_me else '[Pusty opis]'}\n```\n"
+                f"*Jeżeli powyższy podgląd pokazuje stary opis lub hashe (#), upewnij się, że zapisałeś zmiany i odczekaj 30 sekund na odświeżenie pamięci Robloxa.*",
                 ephemeral=True
             )
 
@@ -176,12 +188,12 @@ class RobloxNickModal(discord.ui.Modal, title="Weryfikacja Konta Roblox"):
 
         phrase = generate_verification_phrase()
         embed = discord.Embed(
-            title="Krok 2: Wklej frazę do profilu Roblox",
+            title="Krok 2: Wklej kod do profilu Roblox",
             description=(
                 f"Wybrany profil: **{clean_nick}**\n\n"
-                f"Wejdź na swój profil Roblox i w sekcji **About** (O mnie) wklej dokładnie poniższy tekst:\n"
+                f"Wejdź na swój profil Roblox i w sekcji **About** (O mnie) wklej dokładnie poniższy kod:\n"
                 f"```\n{phrase}\n```\n"
-                f"Gdy zapiszesz opis, kliknij przycisk **Sprawdź** poniżej."
+                f"Gdy zapiszesz zmiany na profilu, kliknij przycisk **Sprawdź** poniżej."
             ),
             color=discord.Color.orange()
         )
@@ -540,14 +552,14 @@ async def pojazd(interaction: discord.Interaction, opcja: app_commands.Choice[st
                 
                 log_chan = modal_veh_int.guild.get_channel(ID_KANAL_POJAZD_LOG)
                 if log_chan:
-                    emb_log = discord.Embed(title="🚘 Rejestracja Nowego Pojazdu", color=discord.Color.green(), timestamp=datetime.now())
-                    emb_log.add_field(name="Właściciel", value=modal_veh_int.user.mention, inline=False)
-                    emb_log.add_field(name="Postać", value=self.cname, inline=True)
-                    emb_log.add_field(name="Model", value=self.m.value, inline=True)
-                    emb_log.add_field(name="Rejestracja", value=self.r.value.upper(), inline=True)
-                    emb_log.add_field(name="Kolor", value=self.k.value, inline=True)
-                    emb_log.set_footer(text="Wydział Komunikacji • Polacy RP")
-                    await log_chan.send(embed=emb_log)
+                    embed_log = discord.Embed(title="🚘 Rejestracja Nowego Pojazdu", color=discord.Color.green(), timestamp=datetime.now())
+                    embed_log.add_field(name="Właściciel", value=modal_veh_int.user.mention, inline=False)
+                    embed_log.add_field(name="Postać", value=self.cname, inline=True)
+                    embed_log.add_field(name="Model", value=self.m.value, inline=True)
+                    embed_log.add_field(name="Rejestracja", value=self.r.value.upper(), inline=True)
+                    embed_log.add_field(name="Kolor", value=self.k.value, inline=True)
+                    embed_log.set_footer(text="Wydział Komunikacji • Polacy RP")
+                    await log_chan.send(embed=embed_log)
                 
                 await modal_veh_int.response.send_message(f"✅ Pojazd **{self.m.value}** [`{self.r.value.upper()}`] został pomyślnie zarejestrowany na **{self.cname}**!", ephemeral=True)
 
