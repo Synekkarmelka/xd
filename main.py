@@ -8,6 +8,12 @@ import aiohttp
 import random
 import string
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 # ==========================================================
 #                   KONFIGURACJA ID (POLACY RP)
 # ==========================================================
@@ -33,7 +39,6 @@ ID_KANAL_WYROK = 1427558825384345665
 # --- MODERACJA / ADMINISTRACJA ---
 ID_ROLA_BAN = 1427558823425605730
 ID_KANAL_BAN = 1505624606831022156
-ID_ROLA_ALARM = 1575569761306411100
 
 # --- INNE ---
 EMOJI_KASA = "💸"
@@ -369,7 +374,6 @@ async def weryfikacja(interaction: discord.Interaction):
     app_commands.Choice(name="Sprawdź Postacie Obywatela", value="sprawdz_innego")
 ])
 async def dowod(interaction: discord.Interaction, opcja: app_commands.Choice[str], obywatel: discord.Member = None):
-    # Weryfikacja roli
     verified_role = interaction.guild.get_role(ID_ROLA_ZWERYFIKOWANY)
     if verified_role and verified_role not in interaction.user.roles:
         return await interaction.response.send_message("❌ Musisz przejść weryfikację, aby uzyskać dostęp do komendy /dowod!", ephemeral=True)
@@ -486,7 +490,6 @@ async def dowod(interaction: discord.Interaction, opcja: app_commands.Choice[str
     app_commands.Choice(name="Sprawdź Pojazdy Obywatela", value="list_innego")
 ])
 async def pojazd(interaction: discord.Interaction, opcja: app_commands.Choice[str], obywatel: discord.Member = None):
-    # Weryfikacja roli
     verified_role = interaction.guild.get_role(ID_ROLA_ZWERYFIKOWANY)
     if verified_role and verified_role not in interaction.user.roles:
         return await interaction.response.send_message("❌ Musisz przejść weryfikację, aby uzyskać dostęp do floty pojazdów!", ephemeral=True)
@@ -713,34 +716,13 @@ async def ban(interaction: discord.Interaction):
 
     await interaction.response.send_modal(BModal())
 
-# --- KOMENDA /ALARM ---
-@bot.tree.command(name="alarm", description="Wysyła wiadomość DM do wszystkich osób z określoną rolą")
-@app_commands.describe(wiadomosc="Treść wiadomości alarmowej")
-async def alarm(interaction: discord.Interaction, wiadomosc: str):
-    if not interaction.user.guild_permissions.administrator:
-        return await interaction.response.send_message("❌ Ta komenda jest dostępna wyłącznie dla Administratorów.", ephemeral=True)
-
-    await interaction.response.defer(ephemeral=True)
-    
-    rola = interaction.guild.get_role(ID_ROLA_ALARM)
-    if not rola:
-        return await interaction.followup.send("❌ Nie znaleziono określonej roli alarmu.", ephemeral=True)
-
-    wyslane = 0
-    for member in rola.members:
-        if member.bot:
-            continue
-        try:
-            await member.send(f"🚨 **ALARM POLACY RP:**\n\n{wiadomosc}")
-            wyslane += 1
-        except:
-            pass
-
-    await interaction.followup.send(f"✅ Pomyślnie wysłano wiadomość do {wyslane} obywateli z rolą {rola.mention}.", ephemeral=True)
-
 @bot.event
 async def on_ready():
     await bot.change_presence(status=discord.Status.online, activity=discord.CustomActivity(name="Polacy RP"))
     print(f"✅ Bot Polacy RP zalogowany jako {bot.user}")
 
-bot.run(os.getenv("DISCORD"))
+bot_token = os.getenv("DISCORD") or os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN")
+if not bot_token:
+    raise ValueError("Nie znaleziono tokenu bota w zmiennych środowiskowych (DISCORD / DISCORD_TOKEN / TOKEN).")
+
+bot.run(bot_token)
