@@ -20,6 +20,10 @@ except ImportError:
 #                   KONFIGURACJA ID (POLACY RP)
 # ==========================================================
 
+# --- CIASTECZKO ROBLOSECURITY ---
+# Możesz wpisać je tutaj lub w zmiennych środowiskowych (ROBLOSECURITY)
+ROBLOSECURITY_COOKIE = os.getenv("ROBLOSECURITY") or ""
+
 # --- WERYFIKACJA ---
 ID_KANAL_WERYFIKACJA = 1427558824855994482
 ID_ROLA_ZWERYFIKOWANY = 1427558823425605728
@@ -47,10 +51,17 @@ EMOJI_KASA = "💸"
 
 # ==========================================================
 
-ROBLOX_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-    "Accept": "application/json"
-}
+def get_roblox_headers():
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        "Accept": "application/json"
+    }
+    cookie = ROBLOSECURITY_COOKIE.strip()
+    if cookie:
+        if not cookie.startswith(".ROBLOSECURITY="):
+            cookie = f".ROBLOSECURITY={cookie}"
+        headers["Cookie"] = cookie
+    return headers
 
 def generate_verification_phrase():
     return f"PolacyRP-{random.randint(100000, 999999)}"
@@ -62,10 +73,11 @@ def clean_text(text):
     text = re.sub(r'[^a-zA-Z0-9]', '', text)
     return text.lower().strip()
 
-# --- API ROBLOX ---
+# --- API ROBLOX Z AUTORYZACJĄ ---
 async def get_roblox_user_info(roblox_input):
     clean_nick = str(roblox_input).replace("@", "").strip()
-    async with aiohttp.ClientSession(headers=ROBLOX_HEADERS) as session:
+    headers = get_roblox_headers()
+    async with aiohttp.ClientSession(headers=headers) as session:
         user_id = None
         if clean_nick.isdigit():
             user_id = int(clean_nick)
@@ -174,8 +186,7 @@ class RobloxVerifyCheckView(discord.ui.View):
                 f"❌ **Nie znaleziono kodu w Twoim opisie Roblox!**\n\n"
                 f"**Oczekiwano:**\n`{self.expected_phrase}`\n\n"
                 f"**Bot odczytał z profilu:**\n"
-                f"```\n{about_me if about_me else '[Pusty opis]'}\n```\n"
-                f"*Jeżeli powyższy podgląd pokazuje stary opis lub hashe (#), upewnij się, że zapisałeś zmiany i odczekaj 30 sekund na odświeżenie pamięci Robloxa.*",
+                f"```\n{about_me if about_me else '[Pusty opis]'}\n```",
                 ephemeral=True
             )
 
