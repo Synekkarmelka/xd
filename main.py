@@ -7,8 +7,6 @@ import psycopg2
 import aiohttp
 import random
 import string
-import re
-import html
 
 try:
     from dotenv import load_dotenv
@@ -19,10 +17,6 @@ except ImportError:
 # ==========================================================
 #                   KONFIGURACJA ID (POLACY RP)
 # ==========================================================
-
-# --- CIASTECZKO ROBLOSECURITY ---
-# Możesz wpisać je tutaj lub w zmiennych środowiskowych (ROBLOSECURITY)
-ROBLOSECURITY_COOKIE = os.getenv("ROBLOSECURITY") or ""
 
 # --- WERYFIKACJA ---
 ID_KANAL_WERYFIKACJA = 1427558824855994482
@@ -51,33 +45,15 @@ EMOJI_KASA = "💸"
 
 # ==========================================================
 
-def get_roblox_headers():
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-        "Accept": "application/json"
-    }
-    cookie = ROBLOSECURITY_COOKIE.strip()
-    if cookie:
-        if not cookie.startswith(".ROBLOSECURITY="):
-            cookie = f".ROBLOSECURITY={cookie}"
-        headers["Cookie"] = cookie
-    return headers
+ROBLOX_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    "Accept": "application/json"
+}
 
-def generate_verification_phrase():
-    return f"PolacyRP-{random.randint(100000, 999999)}"
-
-def clean_text(text):
-    if not text:
-        return ""
-    text = html.unescape(text)
-    text = re.sub(r'[^a-zA-Z0-9]', '', text)
-    return text.lower().strip()
-
-# --- API ROBLOX Z AUTORYZACJĄ ---
+# --- API ROBLOX ---
 async def get_roblox_user_info(roblox_input):
     clean_nick = str(roblox_input).replace("@", "").strip()
-    headers = get_roblox_headers()
-    async with aiohttp.ClientSession(headers=headers) as session:
+    async with aiohttp.ClientSession(headers=ROBLOX_HEADERS) as session:
         user_id = None
         if clean_nick.isdigit():
             user_id = int(clean_nick)
@@ -90,7 +66,7 @@ async def get_roblox_user_info(roblox_input):
                         clean_nick = data["data"][0]["name"]
         
         if not user_id:
-            return None, None, None, None
+            return None, None, None
 
         avatar_url = None
         async with session.get(f"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={user_id}&size=150x150&format=Png") as resp:
@@ -99,13 +75,7 @@ async def get_roblox_user_info(roblox_input):
                 if "data" in thumb_data and thumb_data["data"]:
                     avatar_url = thumb_data["data"][0]["imageUrl"]
 
-        about_me = ""
-        async with session.get(f"https://users.roblox.com/v1/users/{user_id}") as resp:
-            if resp.status == 200:
-                profile_data = await resp.json()
-                about_me = profile_data.get("description", "")
-
-        return user_id, clean_nick, avatar_url, about_me
+        return user_id, clean_nick, avatar_url
 
 # --- POŁĄCZENIE Z BAZĄ DANYCH ---
 def get_db_conn():
@@ -153,67 +123,57 @@ async def update_character_roles(member: discord.Member):
 
 # --- WERYFIKACJA: WIDOKI I MODALE ---
 
-class RobloxVerifyCheckView(discord.ui.View):
-    def __init__(self, user_id: int, expected_phrase: str):
+class RobloxConfirmView(discord.ui.View):
+    def __init__(self, user_id: int, clean_nick: str, avatar_url: str):
         super().__init__(timeout=300)
         self.user_id = user_id
-        self.expected_phrase = expected_phrase
+        self.clean_nick = clean_nick
+        self.avatar_url = avatar_url
 
-    @discord.ui.button(label="Sprawdź", style=discord.ButtonStyle.success, emoji="🔍")
-    async def check(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer(ephemeral=True)
-        _, _, avatar_url, about_me = await get_roblox_user_info(str(self.user_id))
+    @discord.ui.button(label="Tak, to mój profil", style=discord.ButtonStyle.success, emoji="✅")
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        role = interaction.guild.get_role(ID_ROLA_ZWERYFIKOWANY)
+        if role:
+            await interaction.user.add_roles(role)
         
-        cleaned_about = clean_text(about_me)
-        cleaned_expected = clean_text(self.expected_phrase)
+        embed = discord.Embed(
+            title="✅ WERYFIKACJA ZAKOŃCZONA",
+            description=f"Twoje konto Roblox **{self.clean_nick}** zostało pomyślnie powiązane! Otrzymałeś rolę Obywatela.",
+            color=discord.Color.green()
+        )
+        if self.avatar_url:
+            embed.set_thumbnail(url=self.avatar_url)
+        self.stop()
+        await interaction.response.edit_message(embed=embed, view=None)
 
-        if cleaned_expected in cleaned_about:
-            role = interaction.guild.get_role(ID_ROLA_ZWERYFIKOWANY)
-            if role:
-                await interaction.user.add_roles(role)
-            
-            embed = discord.Embed(
-                title="✅ WERYFIKACJA ZAKOŃCZONA",
-                description="Twoje konto Roblox zostało pomyślnie powiązane! Otrzymałeś rolę Obywatela i dostęp do komend.",
-                color=discord.Color.green()
-            )
-            if avatar_url:
-                embed.set_thumbnail(url=avatar_url)
-            self.stop()
-            await interaction.followup.send(embed=embed, ephemeral=True)
-        else:
-            await interaction.followup.send(
-                f"❌ **Nie znaleziono kodu w Twoim opisie Roblox!**\n\n"
-                f"**Oczekiwano:**\n`{self.expected_phrase}`\n\n"
-                f"**Bot odczytał z profilu:**\n"
-                f"```\n{about_me if about_me else '[Pusty opis]'}\n```",
-                ephemeral=True
-            )
+    @discord.ui.button(label="To nie mój profil", style=discord.ButtonStyle.danger, emoji="❌")
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="❌ Weryfikacja została odrzucona. Kliknij ponownie przycisk weryfikacji na kanale, aby zacząć od nowa.", embed=None, view=None)
+
+    @discord.ui.button(label="Wybieram inny", style=discord.ButtonStyle.secondary, emoji="🔄")
+    async def retry(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.send_modal(RobloxNickModal())
 
 class RobloxNickModal(discord.ui.Modal, title="Weryfikacja Konta Roblox"):
     roblox_nick = discord.ui.TextInput(label="Nick Roblox (ten z @)", placeholder="@TwójNick", required=True)
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
-        user_id, clean_nick, avatar_url, _ = await get_roblox_user_info(self.roblox_nick.value)
+        user_id, clean_nick, avatar_url = await get_roblox_user_info(self.roblox_nick.value)
         if not user_id:
             return await interaction.followup.send("❌ Nie znaleziono takiego profilu Roblox! Sprawdź pisownię i spróbuj ponownie.", ephemeral=True)
 
-        phrase = generate_verification_phrase()
         embed = discord.Embed(
-            title="Krok 2: Wklej kod do profilu Roblox",
-            description=(
-                f"Wybrany profil: **{clean_nick}**\n\n"
-                f"Wejdź na swój profil Roblox i w sekcji **About** (O mnie) wklej dokładnie poniższy kod:\n"
-                f"```\n{phrase}\n```\n"
-                f"Gdy zapiszesz zmiany na profilu, kliknij przycisk **Sprawdź** poniżej."
-            ),
+            title="Potwierdź swój profil Roblox",
+            description=f"Znaleziono następujący profil:\n\n**Nick:** `{clean_nick}`\n**ID:** `{user_id}`\n\nCzy to na pewno Twój profil?",
             color=discord.Color.orange()
         )
         if avatar_url:
             embed.set_thumbnail(url=avatar_url)
 
-        view = RobloxVerifyCheckView(user_id, phrase)
+        view = RobloxConfirmView(user_id, clean_nick, avatar_url)
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
 class CaptchaStepView(discord.ui.View):
@@ -427,7 +387,7 @@ async def dowod(interaction: discord.Interaction, opcja: app_commands.Choice[str
             async def on_submit(self, modal_int: discord.Interaction):
                 await modal_int.response.defer(ephemeral=True)
                 clean_nick = self.roblox.value.replace("@", "").strip()
-                _, final_nick, avatar_url, _ = await get_roblox_user_info(clean_nick)
+                _, final_nick, avatar_url = await get_roblox_user_info(clean_nick)
                 r_name = final_nick or clean_nick
 
                 c = get_db_conn(); cu = c.cursor()
@@ -463,7 +423,7 @@ async def dowod(interaction: discord.Interaction, opcja: app_commands.Choice[str
         
         embed = discord.Embed(title=f"🪪 Karty Postaci: {target_user.display_name}", color=discord.Color.blue())
         for r in rows:
-            _, _, avatar_url, _ = await get_roblox_user_info(r[1])
+            _, _, avatar_url = await get_roblox_user_info(r[1])
             if avatar_url and not embed.thumbnail:
                 embed.set_thumbnail(url=avatar_url)
             embed.add_field(name=f"👤 {r[0]}", value=f"• **Roblox:** `{r[1]}`\n• **Pochodzenie:** {r[2]}\n• **Wiek:** {r[3]}\n• **Marzenia:** {r[4]}", inline=False)
