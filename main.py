@@ -47,23 +47,25 @@ EMOJI_KASA = "💸"
 
 # ==========================================================
 
-# Bezpieczny generator kodów weryfikacyjnych (niewrażliwy na hashtagi Robloxa)
+ROBLOX_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    "Accept": "application/json"
+}
+
 def generate_verification_phrase():
     return f"PolacyRP-{random.randint(100000, 999999)}"
 
-# Funkcja czyszcząca tekst z czcionek, spacji i znaków specjalnych
 def clean_text(text):
     if not text:
         return ""
     text = html.unescape(text)
-    # Pozostawia tylko standardowe litery i cyfry (usuwa emoji, znaki specjalne, formatowanie)
     text = re.sub(r'[^a-zA-Z0-9]', '', text)
     return text.lower().strip()
 
 # --- API ROBLOX ---
 async def get_roblox_user_info(roblox_input):
     clean_nick = str(roblox_input).replace("@", "").strip()
-    async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession(headers=ROBLOX_HEADERS) as session:
         user_id = None
         if clean_nick.isdigit():
             user_id = int(clean_nick)
@@ -140,15 +142,15 @@ async def update_character_roles(member: discord.Member):
 # --- WERYFIKACJA: WIDOKI I MODALE ---
 
 class RobloxVerifyCheckView(discord.ui.View):
-    def __init__(self, roblox_input: str, expected_phrase: str):
+    def __init__(self, user_id: int, expected_phrase: str):
         super().__init__(timeout=300)
-        self.roblox_input = roblox_input
+        self.user_id = user_id
         self.expected_phrase = expected_phrase
 
     @discord.ui.button(label="Sprawdź", style=discord.ButtonStyle.success, emoji="🔍")
     async def check(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer(ephemeral=True)
-        _, _, avatar_url, about_me = await get_roblox_user_info(self.roblox_input)
+        _, _, avatar_url, about_me = await get_roblox_user_info(str(self.user_id))
         
         cleaned_about = clean_text(about_me)
         cleaned_expected = clean_text(self.expected_phrase)
@@ -200,7 +202,7 @@ class RobloxNickModal(discord.ui.Modal, title="Weryfikacja Konta Roblox"):
         if avatar_url:
             embed.set_thumbnail(url=avatar_url)
 
-        view = RobloxVerifyCheckView(clean_nick, phrase)
+        view = RobloxVerifyCheckView(user_id, phrase)
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
 class CaptchaStepView(discord.ui.View):
