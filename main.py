@@ -49,6 +49,8 @@ ROBLOX_HEADERS = {
 }
 
 def is_allowed_guild(interaction: discord.Interaction):
+    if ALLOWED_GUILD_ID == 0:
+        return True
     return interaction.guild_id == ALLOWED_GUILD_ID
 
 # Tymczasowy słownik do przechowywania danych pojazdu przed dodaniem zdjęcia
@@ -219,7 +221,7 @@ class UrzadView(discord.ui.View):
                 
                 if not res:
                     cur.close(); conn.close()
-                    return await modal_int.followup.send("❌ Najpierw musisz zweryfikować swoje konto Roblox!", ephemeral=True)
+                    return await modal_int.followup.send("❌ Najpierw musisz zweryfikować swoje konto Roblox za pomocą panelu weryfikacji!", ephemeral=True)
                 
                 r_name = res[0]
                 cur.close(); conn.close()
@@ -246,7 +248,7 @@ class UrzadView(discord.ui.View):
                     emb_log.set_footer(text="Urząd Miasta • Zielona Góra RP")
                     await log_chan.send(embed=emb_log)
 
-                await modal_int.followup.send("✅ Postać została utworzona!", ephemeral=True)
+                await modal_int.followup.send("✅ Postać została utworzona pomyślnie!", ephemeral=True)
 
         await interaction.response.send_modal(CreateModal())
 
@@ -368,6 +370,7 @@ class AdminDeleteView(discord.ui.View):
 class MyBot(commands.Bot):
     def __init__(self):
         super().__init__(command_prefix="!", intents=discord.Intents.all())
+
     async def setup_hook(self):
         init_db()
         self.add_view(VerificationInitView())
@@ -376,22 +379,21 @@ class MyBot(commands.Bot):
 
 bot = MyBot()
 
-# --- KOMENDA !SYNC (NAPRAWA DUPLIKATÓW) ---
+# --- KOMENDA !SYNC (GWARANTOWANA NAPRAWA DUPLIKATÓW I KOMEND) ---
 @bot.command(name="sync")
 @commands.has_permissions(administrator=True)
 async def manual_sync(ctx):
-    if ctx.guild.id != ALLOWED_GUILD_ID: return
-    
-    # 1. Wyczyść komendy globalne (to usuwa duplikaty)
-    bot.tree.clear_commands(guild=None)
-    await bot.tree.sync()
-    
-    # 2. Zarejestruj komendy tylko dla tego serwera
-    guild = discord.Object(id=ALLOWED_GUILD_ID)
+    guild_id = ALLOWED_GUILD_ID if ALLOWED_GUILD_ID != 0 else ctx.guild.id
+    guild = discord.Object(id=guild_id)
+
+    # 1. Usunięcie komend globalnych z Discorda (usuwa duplikaty bez kasowania kodu w pamięci)
+    await bot.http.bulk_upsert_global_commands(bot.user.id, [])
+
+    # 2. Skopiowanie zarejestrowanych komend bezpośrednio do serwera i synchronizacja
     bot.tree.copy_global_to(guild=guild)
-    await bot.tree.sync(guild=guild)
-    
-    await ctx.send(f"✅ Komendy zsynchronizowane lokalnie. Duplikaty powinny zniknąć (może to zająć chwilę w aplikacji Discord).")
+    synced = await bot.tree.sync(guild=guild)
+
+    await ctx.send(f"✅ **Pomyślnie zsynchronizowano {len(synced)} komend dla tego serwera!** Duplikaty zostały usunięte. Jeśli komendy nie pojawią się od razu, zrestartuj aplikację Discord (Ctrl + R).")
 
 # --- KOMENDA /WERYFIKACJA ---
 @bot.tree.command(name="weryfikacja", description="Wysyła panel weryfikacyjny")
@@ -539,6 +541,8 @@ async def dowod(interaction: discord.Interaction, opcja: app_commands.Choice[str
                             msg = f"⚠️ **Wniosek o usunięcie postaci**\n**Gracz:** {modal_del_int.user.mention}\n**Postać:** {self.char_name}\n**Powód:** {self.reason.value}"
                             await admin_chan.send(content=msg, view=AdminDeleteView(modal_del_int.user.id, self.char_id, self.char_name))
                             await modal_del_int.response.send_message("✅ Wysłano wniosek do administracji.", ephemeral=True)
+                        else:
+                            await modal_del_int.response.send_message("❌ Brak kanału administracyjnego.", ephemeral=True)
 
                 await sel_int.response.send_modal(ReasonModal(int(cid), cname))
 
@@ -550,7 +554,7 @@ async def dowod(interaction: discord.Interaction, opcja: app_commands.Choice[str
 # --- KOMENDA TEKSTOWA !sprawdz-postacie ---
 @bot.command(name="sprawdz-postacie")
 async def sprawdz_postacie_txt(ctx, member: discord.Member = None):
-    if ctx.guild.id != ALLOWED_GUILD_ID: return
+    if ALLOWED_GUILD_ID != 0 and ctx.guild.id != ALLOWED_GUILD_ID: return
     target = member or ctx.author
     conn = get_db_conn(); cur = conn.cursor()
     cur.execute("SELECT name, roblox, origin, age, dreams FROM characters WHERE user_id = %s", (target.id,))
@@ -591,7 +595,7 @@ async def pojazd(interaction: discord.Interaction, opcja: app_commands.Choice[st
             cur.execute("SELECT brand, plate, color, image_url FROM vehicles WHERE char_id = %s", (cid,))
             v_rows = cur.fetchall()
             v_txt = "\n".join([f"• 🚗 **{v[0]}** | Rej: `{v[1]}` | Kolor: {v[2]}" for v in v_rows]) if v_rows else "Brak aut."
-            embed.add_field(name=f"Właściciel: {cname}", value=v_txt, inline=False)
+            embed.add_field(name=f"Postać: {cname}", value=v_txt, inline=False)
         cur.close(); conn.close()
         return await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -627,7 +631,7 @@ async def pojazd(interaction: discord.Interaction, opcja: app_commands.Choice[st
         v = discord.ui.View()
         v.add_item(EditSel([discord.SelectOption(label=f"{r[1]} [{r[2]}]", value=str(r[0])) for r in vehs]))
         cur.close(); conn.close()
-        await interaction.response.send_message("Wybierz auto:", view=v, ephemeral=True)
+        await interaction.response.send_message("Wybierz auto do edycji:", view=v, ephemeral=True)
 
 # --- KOMENDA /MANDAT ---
 @bot.tree.command(name="mandat", description="Wystawia mandat")
@@ -723,6 +727,6 @@ async def on_ready():
 
 bot_token = os.getenv("DISCORD") or os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN")
 if not bot_token:
-    raise ValueError("Brak tokenu bota!")
+    raise ValueError("Brak tokenu bota w zmiennych środowiskowych Railway!")
 
 bot.run(bot_token)
