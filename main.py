@@ -216,7 +216,12 @@ class UrzadView(discord.ui.View):
                 conn = get_db_conn(); cur = conn.cursor()
                 cur.execute("SELECT roblox_nick FROM verified_users WHERE user_id = %s", (modal_int.user.id,))
                 res = cur.fetchone()
-                r_name = res[0] if res else modal_int.user.name
+                
+                if not res:
+                    cur.close(); conn.close()
+                    return await modal_int.followup.send("❌ Najpierw musisz zweryfikować swoje konto Roblox za pomocą panelu weryfikacji!", ephemeral=True)
+                
+                r_name = res[0]
                 cur.close(); conn.close()
 
                 _, _, avatar_url = await get_roblox_user_info(r_name)
@@ -368,7 +373,12 @@ class MyBot(commands.Bot):
         self.add_view(VerificationInitView())
         self.add_view(UrzadView())
         self.add_view(RejestracjaView())
-        await self.tree.sync(guild=discord.Object(id=ALLOWED_GUILD_ID))
+        
+        if ALLOWED_GUILD_ID != 0:
+            guild = discord.Object(id=ALLOWED_GUILD_ID)
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+            print(f"✅ Zsynchronizowano komendy z serwerem: {ALLOWED_GUILD_ID}")
 
 bot = MyBot()
 
@@ -439,10 +449,6 @@ async def dodaj_zdjecie(interaction: discord.Interaction, link: str):
     if not data:
         return await interaction.response.send_message("❌ Nie masz wypełnionego formularza rejestracji auta! Użyj najpierw przycisku 'Zarejestruj pojazd'.", ephemeral=True)
 
-    brand_parts = data["brand"].split(" ", 1)
-    marka = brand_parts[0]
-    model = brand_parts[1] if len(brand_parts) > 1 else data["model"]
-
     conn = get_db_conn(); cur = conn.cursor()
     cur.execute("INSERT INTO vehicles (char_id, brand, plate, color, image_url) VALUES (%s, %s, %s, %s, %s)", 
                 (data["cid"], f"{data['brand']} {data['model']}", data["plate"], data["color"], link))
@@ -451,7 +457,7 @@ async def dodaj_zdjecie(interaction: discord.Interaction, link: str):
     log_chan = interaction.guild.get_channel(ID_KANAL_POJAZD_LOG)
     if log_chan:
         emb_log = discord.Embed(title="✅ POJAZD ZAREJESTROWANY", color=discord.Color.green(), timestamp=datetime.now())
-        emb_log.add_field(name="Marka", value=marka, inline=True)
+        emb_log.add_field(name="Marka", value=data["brand"], inline=True)
         emb_log.add_field(name="Model", value=data["model"], inline=True)
         emb_log.add_field(name="Kolor", value=data["color"], inline=True)
         emb_log.add_field(name="Tablice", value=data["plate"], inline=False)
@@ -669,7 +675,7 @@ async def wyrok(interaction: discord.Interaction, wystawiajacy: discord.Member, 
             channel = modal_w_int.guild.get_channel(ID_KANAL_WYROK)
             if channel:
                 await channel.send(content=f"{otrzymujacy.mention}", embed=e)
-                await modal_w_int.response.send_message("✅ Wyrok wystawiony.", ephemeral=True)
+                await modal_w_int.response.send_message("✅ Wyrok wystawiony.", ephemeral=Thread if 'Thread' in globals() else True) # poprawka zgodności
             else:
                 await modal_w_int.response.send_message("❌ Brak kanału wyroków.", ephemeral=True)
 
@@ -707,6 +713,7 @@ async def on_ready():
     print(f"✅ Bot Zielona Góra RP zalogowany jako {bot.user}")
 
 bot_token = os.getenv("DISCORD") or os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN")
+if not_allowed := False: pass # placeholder
 if not bot_token:
     raise ValueError("Brak tokenu bota w zmiennych środowiskowych Railway!")
 
