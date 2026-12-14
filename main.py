@@ -5,7 +5,6 @@ from datetime import datetime
 import os
 import psycopg2
 import aiohttp
-import random
 
 try:
     from dotenv import load_dotenv
@@ -17,6 +16,10 @@ except ImportError:
 #               KONFIGURACJA ID (ZIELONA GÓRA RP)
 # ==========================================================
 ALLOWED_GUILD_ID = int(os.getenv("GUILD_ID", 0))
+
+# --- KANAŁY URZĘDU I REJESTRACJI ---
+ID_KANAL_URZAD = 1581674531280650391
+ID_KANAL_REJESTRACJA = 1579187065814388966
 
 # --- WERYFIKACJA ---
 ID_KANAL_WERYFIKACJA = 1582072784022937691
@@ -40,11 +43,6 @@ ID_KANAL_WYROK = 1579187066116247561
 ID_ROLA_BAN = 1579187063918694432
 ID_KANAL_BAN = 1579187067173208103
 
-# --- INNE ---
-EMOJI_KASA = "💸"
-
-# ==========================================================
-
 ROBLOX_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
     "Accept": "application/json"
@@ -52,6 +50,9 @@ ROBLOX_HEADERS = {
 
 def is_allowed_guild(interaction: discord.Interaction):
     return interaction.guild_id == ALLOWED_GUILD_ID
+
+# Tymczasowy słownik do przechowywania danych pojazdu przed dodaniem zdjęcia
+pending_vehicle_images = {}
 
 # --- API ROBLOX ---
 async def get_roblox_user_info(roblox_input):
@@ -92,10 +93,9 @@ def init_db():
         origin TEXT, age TEXT, dreams TEXT)''')
     cur.execute('''CREATE TABLE IF NOT EXISTS vehicles (
         id SERIAL PRIMARY KEY, char_id INTEGER REFERENCES characters(id) ON DELETE CASCADE, 
-        brand TEXT, plate TEXT, color TEXT)''')
-    cur.execute('''CREATE TABLE IF NOT EXISTS economy (
-        user_id BIGINT PRIMARY KEY, wallet BIGINT DEFAULT 0, 
-        last_collect TIMESTAMP, last_work TIMESTAMP)''')
+        brand TEXT, plate TEXT, color TEXT, image_url TEXT)''')
+    cur.execute('''CREATE TABLE IF NOT EXISTS verified_users (
+        user_id BIGINT PRIMARY KEY, roblox_nick TEXT)''')
     conn.commit()
     cur.close()
     conn.close()
@@ -138,6 +138,11 @@ class RobloxConfirmView(discord.ui.View):
         if role:
             await interaction.user.add_roles(role)
         
+        conn = get_db_conn(); cur = conn.cursor()
+        cur.execute("INSERT INTO verified_users (user_id, roblox_nick) VALUES (%s, %s) ON CONFLICT (user_id) DO UPDATE SET roblox_nick = %s", 
+                    (interaction.user.id, self.clean_nick, self.clean_nick))
+        conn.commit(); cur.close(); conn.close()
+
         embed = discord.Embed(
             title="✅ WERYFIKACJA ZAKOŃCZONA",
             description=f"Twoje konto Roblox **{self.clean_nick}** zostało pomyślnie powiązane z Zielona Góra RP!",
@@ -154,13 +159,13 @@ class RobloxConfirmView(discord.ui.View):
         await interaction.response.send_modal(RobloxNickModal())
 
 class RobloxNickModal(discord.ui.Modal, title="Weryfikacja Konta Roblox"):
-    roblox_nick = discord.ui.TextInput(label="Nick Roblox (ten z @)", placeholder="@TwójNick", required=True)
+    roblox_nick = discord.ui.TextInput(label="Nick Roblox (z @)", placeholder="@TwójNick", required=True)
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         user_id, clean_nick, avatar_url = await get_roblox_user_info(self.roblox_nick.value)
         if not user_id:
-            return await interaction.followup.send("❌ Nie znaleziono takiego profilu Roblox! Sprawdź pisownię.", ephemeral=True)
+            return await interaction.followup.send("❌ Nie znaleziono takiego profilu Roblox!", ephemeral=True)
 
         embed = discord.Embed(
             title="Potwierdź swój profil Roblox",
@@ -180,6 +185,144 @@ class VerificationInitView(discord.ui.View):
     @discord.ui.button(label="Weryfikuj się", style=discord.ButtonStyle.success, emoji="🛡️", custom_id="btn_weryfikuj_zg")
     async def verify(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(RobloxNickModal())
+
+# --- URZĄD - PANEL DOWODÓW ---
+class UrzadView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Wyrób dowód", style=discord.ButtonStyle.success, emoji="🪪", custom_id="urzad_wyrob_dowod")
+    async def wyrob(self, interaction: discord.Interaction, button: discord.ui.Button):
+        verified_role = interaction.guild.get_role(ID_ROLA_ZWERYFIKOWANY)
+        if verified_role and verified_role not in interaction.user.roles:
+            return await interaction.response.send_message("❌ Musisz najpierw przejść weryfikację!", ephemeral=True)
+
+        conn = get_db_conn(); cur = conn.cursor()
+        cur.execute("SELECT count(*) FROM characters WHERE user_id = %s", (interaction.user.id,))
+        if cur.fetchone()[0] >= 2:
+            cur.close(); conn.close()
+            return await interaction.response.send_message("❌ Masz już limit 2 postaci!", ephemeral=True)
+        cur.close(); conn.close()
+
+        class CreateModal(discord.ui.Modal, title="Tworzenie Postaci - Zielona Góra RP"):
+            imie = discord.ui.TextInput(label="Imię i nazwisko", placeholder="np. Jan Kowalski", required=True)
+            poch = discord.ui.TextInput(label="Pochodzenie", placeholder="np. Polska", required=True)
+            wiek = discord.ui.TextInput(label="Wiek postaci", placeholder="np. 25", required=True)
+            marz = discord.ui.TextInput(label="Marzenia i Cechy", style=discord.TextStyle.paragraph, required=True)
+
+            async def on_submit(self, modal_int: discord.Interaction):
+                await modal_int.response.defer(ephemeral=True)
+                
+                conn = get_db_conn(); cur = conn.cursor()
+                cur.execute("SELECT roblox_nick FROM verified_users WHERE user_id = %s", (modal_int.user.id,))
+                res = cur.fetchone()
+                r_name = res[0] if res else modal_int.user.name
+                cur.close(); conn.close()
+
+                _, _, avatar_url = await get_roblox_user_info(r_name)
+
+                c = get_db_conn(); cu = c.cursor()
+                cu.execute("INSERT INTO characters (user_id, name, roblox, origin, age, dreams) VALUES (%s,%s,%s,%s,%s,%s)",
+                           (modal_int.user.id, self.imie.value, r_name, self.poch.value, self.wiek.value, self.marz.value))
+                c.commit(); cu.close(); c.close()
+                await update_character_roles(modal_int.user)
+
+                log_chan = modal_int.guild.get_channel(ID_KANAL_DOWOD_LOG)
+                if log_chan:
+                    emb_log = discord.Embed(title="🪪 Nowy Dowód Tożsamości", color=discord.Color.blue(), timestamp=datetime.now())
+                    emb_log.add_field(name="Obywatel", value=modal_int.user.mention, inline=False)
+                    emb_log.add_field(name="Imię i nazwisko", value=self.imie.value, inline=True)
+                    emb_log.add_field(name="Nick Roblox", value=r_name, inline=True)
+                    emb_log.add_field(name="Pochodzenie", value=self.poch.value, inline=True)
+                    emb_log.add_field(name="Wiek", value=self.wiek.value, inline=True)
+                    emb_log.add_field(name="Marzenia", value=self.marz.value, inline=False)
+                    if avatar_url:
+                        emb_log.set_thumbnail(url=avatar_url)
+                    emb_log.set_footer(text="Urząd Miasta • Zielona Góra RP")
+                    await log_chan.send(embed=emb_log)
+
+                await modal_int.followup.send("✅ Postać została utworzona pomyślnie!", ephemeral=True)
+
+        await interaction.response.send_modal(CreateModal())
+
+    @discord.ui.button(label="Moje dane", style=discord.ButtonStyle.secondary, emoji="📋", custom_id="urzad_moje_dane")
+    async def moje_dane(self, interaction: discord.Interaction, button: discord.ui.Button):
+        conn = get_db_conn(); cur = conn.cursor()
+        cur.execute("SELECT name, roblox, origin, age, dreams FROM characters WHERE user_id = %s", (interaction.user.id,))
+        rows = cur.fetchall(); cur.close(); conn.close()
+        if not rows:
+            return await interaction.response.send_message("❌ Nie posiadasz jeszcze wyrobionego dowodu!", ephemeral=True)
+        
+        embed = discord.Embed(title=f"🪪 Twoje Karty Postaci", color=discord.Color.blue())
+        for r in rows:
+            _, _, avatar_url = await get_roblox_user_info(r[1])
+            if avatar_url and not embed.thumbnail:
+                embed.set_thumbnail(url=avatar_url)
+            embed.add_field(name=f"👤 {r[0]}", value=f"• **Roblox:** `{r[1]}`\n• **Pochodzenie:** {r[2]}\n• **Wiek:** {r[3]}\n• **Marzenia:** {r[4]}", inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+# --- REJESTRACJA POJAZDÓW - PANEL ---
+class RejestracjaView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Zarejestruj pojazd", style=discord.ButtonStyle.success, emoji="🚗", custom_id="rej_zarejestruj")
+    async def zarejestruj(self, interaction: discord.Interaction, button: discord.ui.Button):
+        verified_role = interaction.guild.get_role(ID_ROLA_ZWERYFIKOWANY)
+        if verified_role and verified_role not in interaction.user.roles:
+            return await interaction.response.send_message("❌ Musisz przejść weryfikację!", ephemeral=True)
+
+        conn = get_db_conn(); cur = conn.cursor()
+        cur.execute("SELECT id, name FROM characters WHERE user_id = %s", (interaction.user.id,))
+        chars = cur.fetchall()
+        cur.close(); conn.close()
+        
+        if not chars:
+            return await interaction.response.send_message("❌ Najpierw musisz wyrobić dowód w urzędzie!", ephemeral=True)
+
+        class RegModal(discord.ui.Modal, title="Rejestracja Pojazdu"):
+            m = discord.ui.TextInput(label="Marka", placeholder="np. Audi", required=True)
+            model = discord.ui.TextInput(label="Model", placeholder="np. Rs6", required=True)
+            k = discord.ui.TextInput(label="Kolor", placeholder="np. Szary", required=True)
+            r = discord.ui.TextInput(label="Tablica rejestracyjna", placeholder="np. ZG 12345", required=True)
+
+            def __init__(self, cid, cname):
+                super().__init__()
+                self.cid = cid
+                self.cname = cname
+
+            async def on_submit(self, modal_veh_int: discord.Interaction):
+                pending_vehicle_images[modal_veh_int.user.id] = {
+                    "cid": self.cid, "brand": self.m.value, "model": self.model.value, 
+                    "color": self.k.value, "plate": self.r.value.upper(), "cname": self.cname
+                }
+                await modal_veh_int.response.send_message("✅ Formularz zapisany! Teraz dodaj zdjęcie pojazdu za pomocą komendy: `/dodaj_zdjecie [link_do_zdjecia]`", ephemeral=True)
+
+        class SelectCharForCar(discord.ui.Select):
+            def __init__(self, options):
+                super().__init__(placeholder="Wybierz postać, na którą rejestrujesz auto...", options=options)
+            async def callback(self, sel_i: discord.Interaction):
+                cid, cname = self.values[0].split("|")
+                await sel_i.response.send_modal(RegModal(int(cid), cname))
+
+        v = discord.ui.View()
+        v.add_item(SelectCharForCar([discord.SelectOption(label=r[1], value=f"{r[0]}|{r[1]}") for r in chars]))
+        await interaction.response.send_message("Wybierz tożsamość dla pojazdu:", view=v, ephemeral=True)
+
+    @discord.ui.button(label="Moje pojazdy", style=discord.ButtonStyle.secondary, emoji="📋", custom_id="rej_moje_pojazdy")
+    async def moje_pojazdy(self, interaction: discord.Interaction, button: discord.ui.Button):
+        conn = get_db_conn(); cur = conn.cursor()
+        cur.execute("SELECT id, name FROM characters WHERE user_id = %s", (interaction.user.id,))
+        chars = cur.fetchall()
+        
+        embed = discord.Embed(title="🚘 Twoje Zarejestrowane Pojazdy", color=discord.Color.blue())
+        for cid, cname in chars:
+            cur.execute("SELECT brand, plate, color, image_url FROM vehicles WHERE char_id = %s", (cid,))
+            v_rows = cur.fetchall()
+            v_txt = "\n".join([f"• 🚗 **{v[0]}** | Rej: `{v[1]}` | Kolor: {v[2]}" for v in v_rows]) if v_rows else "Brak aut."
+            embed.add_field(name=f"Postać: {cname}", value=v_txt, inline=False)
+        cur.close(); conn.close()
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
 # --- ADMIN VIEW (USUŃ POSTAĆ) ---
 class AdminDeleteView(discord.ui.View):
@@ -223,6 +366,8 @@ class MyBot(commands.Bot):
     async def setup_hook(self):
         init_db()
         self.add_view(VerificationInitView())
+        self.add_view(UrzadView())
+        self.add_view(RejestracjaView())
         await self.tree.sync(guild=discord.Object(id=ALLOWED_GUILD_ID))
 
 bot = MyBot()
@@ -236,7 +381,7 @@ async def weryfikacja(interaction: discord.Interaction):
 
     channel = interaction.guild.get_channel(ID_KANAL_WERYFIKACJA)
     if not channel:
-        return await interaction.response.send_message("❌ Nie znaleziono kanału weryfikacji.", ephemeral=True)
+        return await interaction.response.send_message("❌ Nie znaleziono kanału.", ephemeral=True)
 
     embed = discord.Embed(
         title="System Weryfikacji Zielona Góra RP",
@@ -245,13 +390,78 @@ async def weryfikacja(interaction: discord.Interaction):
     )
     embed.set_footer(text="Zielona Góra RP • Bezpieczeństwo")
     await channel.send(embed=embed, view=VerificationInitView())
-    await interaction.response.send_message(f"✅ Panel weryfikacji wysłany na {channel.mention}.", ephemeral=True)
+    await interaction.response.send_message("✅ Wysłano panel weryfikacji.", ephemeral=True)
+
+# --- KOMENDA /URZAD ---
+@bot.tree.command(name="urzad", description="Wysyła panel urzędu (dowody osobiste)")
+@app_commands.check(is_allowed_guild)
+async def urzad(interaction: discord.Interaction):
+    if not interaction.user.guild_permissions.administrator:
+        return await interaction.response.send_message("❌ Brak uprawnień.", ephemeral=True)
+
+    channel = interaction.guild.get_channel(ID_KANAL_URZAD)
+    if not channel:
+        return await interaction.response.send_message("❌ Nie znaleziono kanału urzędu.", ephemeral=True)
+
+    embed = discord.Embed(
+        title="🪪 URZĄD - DOWODY OSOBISTE",
+        description="Wybierz przycisk, aby wyrobić dowód lub sprawdzić swoje dane.",
+        color=discord.Color.dark_embed()
+    )
+    await channel.send(embed=embed, view=UrzadView())
+    await interaction.response.send_message("✅ Panel urzędu został wysłany.", ephemeral=True)
+
+# --- KOMENDA /REJESTRACJA ---
+@bot.tree.command(name="rejestracja", description="Wysyła panel rejestracji pojazdów")
+@app_commands.check(is_allowed_guild)
+async def rejestracja(interaction: discord.Interaction):
+    if not interaction.user.guild_permissions.administrator:
+        return await interaction.response.send_message("❌ Brak uprawnień.", ephemeral=True)
+
+    channel = interaction.guild.get_channel(ID_KANAL_REJESTRACJA)
+    if not channel:
+        return await interaction.response.send_message("❌ Nie znaleziono kanału rejestracji.", ephemeral=True)
+
+    embed = discord.Embed(
+        title="🚗 REJESTR POJAZDÓW",
+        description="Wypełnij formularz, a następnie dodaj zdjęcie przez `/dodaj_zdjecie`.",
+        color=discord.Color.green()
+    )
+    await channel.send(embed=embed, view=RejestracjaView())
+    await interaction.response.send_message("✅ Panel rejestracji pojazdów został wysłany.", ephemeral=True)
+
+# --- KOMENDA /DODAJ_ZDJECIE ---
+@bot.tree.command(name="dodaj_zdjecie", description="Dodaje zdjęcie do oczekującego pojazdu")
+@app_commands.describe(link="Link URL do zdjęcia pojazdu")
+@app_commands.check(is_allowed_guild)
+async def dodaj_zdjecie(interaction: discord.Interaction, link: str):
+    data = pending_vehicle_images.get(interaction.user.id)
+    if not data:
+        return await interaction.response.send_message("❌ Nie masz wypełnionego formularza rejestracji auta! Użyj najpierw przycisku 'Zarejestruj pojazd'.", ephemeral=True)
+
+    conn = get_db_conn(); cur = conn.cursor()
+    cur.execute("INSERT INTO vehicles (char_id, brand, plate, color, image_url) VALUES (%s, %s, %s, %s, %s)", 
+                (data["cid"], f"{data['brand']} {data['model']}", data["plate"], data["color"], link))
+    conn.commit(); cur.close(); conn.close()
+
+    log_chan = interaction.guild.get_channel(ID_KANAL_POJAZD_LOG)
+    if log_chan:
+        emb_log = discord.Embed(title="✅ POJAZD ZAREJESTROWANY", color=discord.Color.green(), timestamp=datetime.now())
+        emb_log.add_field(name="Marka", value=data["brand"], inline=True)
+        emb_log.add_field(name="Model", value=data["model"], inline=True)
+        emb_log.add_field(name="Kolor", value=data["color"], inline=True)
+        emb_log.add_field(name="Tablice", value=data["plate"], inline=False)
+        emb_log.add_field(name="Właściciel", value=interaction.user.mention, inline=False)
+        emb_log.set_image(url=link)
+        emb_log.set_footer(text="Wydział Komunikacji • Zielona Góra RP")
+        await log_chan.send(embed=emb_log)
+
+    del pending_vehicle_images[interaction.user.id]
+    await interaction.response.send_message("✅ Zdjęcie zostało dodane i pojazd został pomyślnie zarejestrowany!", ephemeral=True)
 
 # --- KOMENDA /DOWOD ---
-@bot.tree.command(name="dowod", description="Zarządzaj swoimi kartami tożsamości")
+@bot.tree.command(name="dowod", description="Zarządzaj kartami tożsamości")
 @app_commands.choices(opcja=[
-    app_commands.Choice(name="Stwórz Postać", value="stworz"),
-    app_commands.Choice(name="Sprawdź Postacie", value="sprawdz"),
     app_commands.Choice(name="Usuń Postać", value="usun"),
     app_commands.Choice(name="Sprawdź Postacie Obywatela", value="sprawdz_innego")
 ])
@@ -262,70 +472,24 @@ async def dowod(interaction: discord.Interaction, opcja: app_commands.Choice[str
         return await interaction.response.send_message("❌ Musisz przejść weryfikację!", ephemeral=True)
 
     conn = get_db_conn(); cur = conn.cursor()
-    
-    if opcja.value in ["stworz", "sprawdz", "usun"] and obywatel is not None:
-        cur.close(); conn.close()
-        return await interaction.response.send_message("❌ Ta opcja dotyczy wyłącznie Ciebie!", ephemeral=True)
-    
-    target_user = obywatel if (opcja.value == "sprawdz_innego" and obywatel) else interaction.user
-    
-    if opcja.value == "stworz":
-        cur.execute("SELECT count(*) FROM characters WHERE user_id = %s", (interaction.user.id,))
-        if cur.fetchone()[0] >= 2:
+
+    if opcja.value == "sprawdz_innego":
+        if not obywatel:
             cur.close(); conn.close()
-            return await interaction.response.send_message("❌ Masz już limit 2 postaci!", ephemeral=True)
+            return await interaction.response.send_message("❌ Wskaż obywatela! Użyj komendy tekstowej: `!sprawdz-postacie @obywatel`", ephemeral=True)
         
-        class CreateModal(discord.ui.Modal, title="Tworzenie Postaci - Zielona Góra RP"):
-            imie = discord.ui.TextInput(label="Imię i nazwisko", required=True)
-            roblox = discord.ui.TextInput(label="Nick Roblox (z @)", required=True)
-            poch = discord.ui.TextInput(label="Pochodzenie", required=True)
-            wiek = discord.ui.TextInput(label="Wiek postaci", required=True)
-            marz = discord.ui.TextInput(label="Marzenia i Cechy", style=discord.TextStyle.paragraph, required=True)
-
-            async def on_submit(self, modal_int: discord.Interaction):
-                await modal_int.response.defer(ephemeral=True)
-                clean_nick = self.roblox.value.replace("@", "").strip()
-                _, final_nick, avatar_url = await get_roblox_user_info(clean_nick)
-                r_name = final_nick or clean_nick
-
-                c = get_db_conn(); cu = c.cursor()
-                cu.execute("INSERT INTO characters (user_id, name, roblox, origin, age, dreams) VALUES (%s,%s,%s,%s,%s,%s)",
-                           (modal_int.user.id, self.imie.value, r_name, self.poch.value, self.wiek.value, self.marz.value))
-                c.commit(); cu.close(); c.close()
-                await update_character_roles(modal_int.user)
-
-                log_chan = modal_int.guild.get_channel(ID_KANAL_DOWOD_LOG)
-                if log_chan:
-                    emb_log = discord.Embed(title="🪪 Nowy Dowód Tożsamości", color=discord.Color.blue(), timestamp=datetime.now())
-                    emb_log.add_field(name="Obywatel", value=modal_int.user.mention, inline=False)
-                    emb_log.add_field(name="Imię i nazwisko", value=self.imie.value, inline=True)
-                    emb_log.add_field(name="Nick Roblox", value=r_name, inline=True)
-                    emb_log.add_field(name="Pochodzenie", value=self.poch.value, inline=True)
-                    emb_log.add_field(name="Wiek", value=self.wiek.value, inline=True)
-                    emb_log.add_field(name="Marzenia", value=self.marz.value, inline=False)
-                    if avatar_url:
-                        emb_log.set_thumbnail(url=avatar_url)
-                    emb_log.set_footer(text="Urząd Miasta • Zielona Góra RP")
-                    await log_chan.send(embed=emb_log)
-
-                await modal_int.followup.send("✅ Postać została utworzona!", ephemeral=True)
-
-        cur.close(); conn.close()
-        await interaction.response.send_modal(CreateModal())
-
-    elif opcja.value in ["sprawdz", "sprawdz_innego"]:
-        cur.execute("SELECT name, roblox, origin, age, dreams FROM characters WHERE user_id = %s", (target_user.id,))
+        cur.execute("SELECT name, roblox, origin, age, dreams FROM characters WHERE user_id = %s", (obywatel.id,))
         rows = cur.fetchall(); cur.close(); conn.close()
         if not rows:
-            return await interaction.response.send_message(f"Brak dowodów dla {target_user.display_name}.", ephemeral=True)
+            return await interaction.response.send_message(f"❌ Obywatel {obywatel.display_name} nie posiada dowodu.", ephemeral=True)
         
-        embed = discord.Embed(title=f"🪪 Karty Postaci: {target_user.display_name}", color=discord.Color.blue())
+        embed = discord.Embed(title=f"🪪 Karty Postaci: {obywatel.display_name}", color=discord.Color.blue())
         for r in rows:
             _, _, avatar_url = await get_roblox_user_info(r[1])
             if avatar_url and not embed.thumbnail:
                 embed.set_thumbnail(url=avatar_url)
             embed.add_field(name=f"👤 {r[0]}", value=f"• **Roblox:** `{r[1]}`\n• **Pochodzenie:** {r[2]}\n• **Wiek:** {r[3]}\n• **Marzenia:** {r[4]}", inline=False)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return await interaction.response.send_message(embed=embed, ephemeral=True)
 
     elif opcja.value == "usun":
         cur.execute("SELECT id, name FROM characters WHERE user_id = %s", (interaction.user.id,))
@@ -336,7 +500,7 @@ async def dowod(interaction: discord.Interaction, opcja: app_commands.Choice[str
         
         class DelSelect(discord.ui.Select):
             def __init__(self, options):
-                super().__init__(placeholder="Wybierz postać...", options=options)
+                super().__init__(placeholder="Wybierz postać do usunięcia...", options=options)
 
             async def callback(self, sel_int: discord.Interaction):
                 cid, cname = self.values[0].split("|")
@@ -362,14 +526,31 @@ async def dowod(interaction: discord.Interaction, opcja: app_commands.Choice[str
         options = [discord.SelectOption(label=r[1], value=f"{r[0]}|{r[1]}") for r in rows]
         view = discord.ui.View()
         view.add_item(DelSelect(options))
-        await interaction.response.send_message("Wybierz tożsamość:", view=view, ephemeral=True)
+        await interaction.response.send_message("Wybierz tożsamość do usunięcia:", view=view, ephemeral=True)
+
+# --- KOMENDA TEKSTOWA !sprawdz-postacie ---
+@bot.command(name="sprawdz-postacie")
+async def sprawdz_postacie_txt(ctx, member: discord.Member = None):
+    if ctx.guild.id != ALLOWED_GUILD_ID: return
+    target = member or ctx.author
+    conn = get_db_conn(); cur = conn.cursor()
+    cur.execute("SELECT name, roblox, origin, age, dreams FROM characters WHERE user_id = %s", (target.id,))
+    rows = cur.fetchall(); cur.close(); conn.close()
+    if not rows:
+        return await ctx.send(f"❌ Użytkownik {target.display_name} nie posiada zarejestrowanych postaci.")
+    
+    embed = discord.Embed(title=f"🪪 Karty Postaci: {target.display_name}", color=discord.Color.blue())
+    for r in rows:
+        _, _, avatar_url = await get_roblox_user_info(r[1])
+        if avatar_url and not embed.thumbnail:
+            embed.set_thumbnail(url=avatar_url)
+        embed.add_field(name=f"👤 {r[0]}", value=f"• **Roblox:** `{r[1]}`\n• **Pochodzenie:** {r[2]}\n• **Wiek:** {r[3]}\n• **Marzenia:** {r[4]}", inline=False)
+    await ctx.send(embed=embed)
 
 # --- KOMENDA /POJAZD ---
 @bot.tree.command(name="pojazd", description="Zarządzaj pojazdami")
 @app_commands.choices(opcja=[
-    app_commands.Choice(name="Rejestruj Pojazd", value="reg"),
     app_commands.Choice(name="Zmień Dane", value="edit"),
-    app_commands.Choice(name="Sprawdź Pojazdy", value="list"),
     app_commands.Choice(name="Sprawdź Pojazdy Obywatela", value="list_innego")
 ])
 @app_commands.check(is_allowed_guild)
@@ -379,73 +560,21 @@ async def pojazd(interaction: discord.Interaction, opcja: app_commands.Choice[st
         return await interaction.response.send_message("❌ Musisz przejść weryfikację!", ephemeral=True)
 
     conn = get_db_conn(); cur = conn.cursor()
-    
-    if opcja.value in ["reg", "edit", "list"] and obywatel is not None:
-        cur.close(); conn.close()
-        return await interaction.response.send_message("❌ Ta opcja dotyczy Twoich aut!", ephemeral=True)
 
     if opcja.value == "list_innego":
         if not obywatel:
             cur.close(); conn.close()
-            return await interaction.response.send_message("❌ Wskaż obywatela!", ephemeral=True)
+            return await interaction.response.send_message("❌ Wskaż obywatela! Użyj: `/pojazd list_innego @obywatel`", ephemeral=True)
         cur.execute("SELECT id, name FROM characters WHERE user_id = %s", (obywatel.id,))
         chars = cur.fetchall()
         embed = discord.Embed(title=f"🚘 Flota: {obywatel.display_name}", color=discord.Color.green())
         for cid, cname in chars:
-            cur.execute("SELECT brand, plate, color FROM vehicles WHERE char_id = %s", (cid,))
+            cur.execute("SELECT brand, plate, color, image_url FROM vehicles WHERE char_id = %s", (cid,))
             v_rows = cur.fetchall()
             v_txt = "\n".join([f"• 🚗 **{v[0]}** | Rej: `{v[1]}` | Kolor: {v[2]}" for v in v_rows]) if v_rows else "Brak aut."
-            embed.add_field(name=f"Właściciel: {cname}", value=v_txt, inline=False)
+            embed.add_field(name=f"Postać: {cname}", value=v_txt, inline=False)
         cur.close(); conn.close()
         return await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    cur.execute("SELECT id, name FROM characters WHERE user_id = %s", (interaction.user.id,))
-    chars = cur.fetchall()
-    if not chars:
-        cur.close(); conn.close()
-        return await interaction.response.send_message("❌ Najpierw stwórz postać komendą `/dowod`!", ephemeral=True)
-
-    if opcja.value == "reg":
-        class RegModal(discord.ui.Modal, title="Rejestracja Pojazdu"):
-            m = discord.ui.TextInput(label="Marka i model", required=True)
-            r = discord.ui.TextInput(label="Tablica rejestracyjna", required=True)
-            k = discord.ui.TextInput(label="Kolor lakieru", required=True)
-
-            def __init__(self, cid, cname):
-                super().__init__()
-                self.cid = cid
-                self.cname = cname
-
-            async def on_submit(self, modal_veh_int: discord.Interaction):
-                c = get_db_conn(); cu = c.cursor()
-                cu.execute("INSERT INTO vehicles (char_id, brand, plate, color) VALUES (%s,%s,%s,%s)", 
-                           (self.cid, self.m.value, self.r.value.upper(), self.k.value))
-                c.commit(); cu.close(); c.close()
-                
-                log_chan = modal_veh_int.guild.get_channel(ID_KANAL_POJAZD_LOG)
-                if log_chan:
-                    embed_log = discord.Embed(title="🚘 Rejestracja Pojazdu", color=discord.Color.green(), timestamp=datetime.now())
-                    embed_log.add_field(name="Właściciel", value=modal_veh_int.user.mention, inline=False)
-                    embed_log.add_field(name="Postać", value=self.cname, inline=True)
-                    embed_log.add_field(name="Model", value=self.m.value, inline=True)
-                    embed_log.add_field(name="Rejestracja", value=self.r.value.upper(), inline=True)
-                    embed_log.add_field(name="Kolor", value=self.k.value, inline=True)
-                    embed_log.set_footer(text="Wydział Komunikacji • Zielona Góra RP")
-                    await log_chan.send(embed=embed_log)
-                
-                await modal_veh_int.response.send_message(f"✅ Zarejestrowano pojazd!", ephemeral=True)
-
-        class SelectCharForCar(discord.ui.Select):
-            def __init__(self, options):
-                super().__init__(placeholder="Wybierz postać...", options=options)
-            async def callback(self, sel_i: discord.Interaction):
-                cid, cname = self.values[0].split("|")
-                await sel_i.response.send_modal(RegModal(int(cid), cname))
-
-        v = discord.ui.View()
-        v.add_item(SelectCharForCar([discord.SelectOption(label=r[1], value=f"{r[0]}|{r[1]}") for r in chars]))
-        cur.close(); conn.close()
-        await interaction.response.send_message("Wybierz tożsamość:", view=v, ephemeral=True)
 
     elif opcja.value == "edit":
         cur.execute("SELECT v.id, v.brand, v.plate FROM vehicles v JOIN characters c ON v.char_id = c.id WHERE c.user_id = %s", (interaction.user.id,))
@@ -479,17 +608,7 @@ async def pojazd(interaction: discord.Interaction, opcja: app_commands.Choice[st
         v = discord.ui.View()
         v.add_item(EditSel([discord.SelectOption(label=f"{r[1]} [{r[2]}]", value=str(r[0])) for r in vehs]))
         cur.close(); conn.close()
-        await interaction.response.send_message("Wybierz auto:", view=v, ephemeral=True)
-
-    elif opcja.value == "list":
-        embed = discord.Embed(title="🚘 Twoje Pojazdy", color=discord.Color.blue())
-        for cid, cname in chars:
-            cur.execute("SELECT brand, plate, color FROM vehicles WHERE char_id = %s", (cid,))
-            v_rows = cur.fetchall()
-            v_txt = "\n".join([f"• 🚗 **{v[0]}** | Rej: `{v[1]}` | Kolor: {v[2]}" for v in v_rows]) if v_rows else "Brak pojazdów."
-            embed.add_field(name=f"Postać: {cname}", value=v_txt, inline=False)
-        cur.close(); conn.close()
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.response.send_message("Wybierz auto do edycji:", view=v, ephemeral=True)
 
 # --- KOMENDA /MANDAT ---
 @bot.tree.command(name="mandat", description="Wystawia mandat")
@@ -505,11 +624,6 @@ async def mandat(interaction: discord.Interaction, wystawiajacy: discord.Member,
         async def on_submit(self, modal_m_int: discord.Interaction):
             try: kwota_val = int(self.k.value)
             except: return await modal_m_int.response.send_message("❌ Błędna kwota.", ephemeral=True)
-            
-            conn = get_db_conn(); cur = conn.cursor()
-            cur.execute("INSERT INTO economy (user_id, wallet) VALUES (%s, 0) ON CONFLICT DO NOTHING", (otrzymujacy.id,))
-            cur.execute("UPDATE economy SET wallet = wallet - %s WHERE user_id = %s", (kwota_val, otrzymujacy.id))
-            conn.commit(); cur.close(); conn.close()
             
             e = discord.Embed(title="🚨 MANDAT", color=discord.Color.red(), timestamp=datetime.now())
             e.add_field(name="Funkcjonariusz", value=wystawiajacy.mention, inline=True)
@@ -539,11 +653,6 @@ async def wyrok(interaction: discord.Interaction, wystawiajacy: discord.Member, 
             except: return await modal_w_int.response.send_message("❌ Błędna kwota.", ephemeral=True)
             try: miesiace_val = int(self.m.value)
             except: return await modal_w_int.response.send_message("❌ Błędne miesiące.", ephemeral=True)
-
-            conn = get_db_conn(); cur = conn.cursor()
-            cur.execute("INSERT INTO economy (user_id, wallet) VALUES (%s, 0) ON CONFLICT DO NOTHING", (otrzymujacy.id,))
-            cur.execute("UPDATE economy SET wallet = wallet - %s WHERE user_id = %s", (kwota_val, otrzymujacy.id))
-            conn.commit(); cur.close(); conn.close()
 
             e = discord.Embed(title="🚨 WYROK SĄDOWY", color=discord.Color.red(), timestamp=datetime.now())
             e.add_field(name="Sędzia", value=wystawiajacy.mention, inline=True)
