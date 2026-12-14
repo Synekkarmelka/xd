@@ -439,6 +439,10 @@ async def dodaj_zdjecie(interaction: discord.Interaction, link: str):
     if not data:
         return await interaction.response.send_message("❌ Nie masz wypełnionego formularza rejestracji auta! Użyj najpierw przycisku 'Zarejestruj pojazd'.", ephemeral=True)
 
+    brand_parts = data["brand"].split(" ", 1)
+    marka = brand_parts[0]
+    model = brand_parts[1] if len(brand_parts) > 1 else data["model"]
+
     conn = get_db_conn(); cur = conn.cursor()
     cur.execute("INSERT INTO vehicles (char_id, brand, plate, color, image_url) VALUES (%s, %s, %s, %s, %s)", 
                 (data["cid"], f"{data['brand']} {data['model']}", data["plate"], data["color"], link))
@@ -447,7 +451,7 @@ async def dodaj_zdjecie(interaction: discord.Interaction, link: str):
     log_chan = interaction.guild.get_channel(ID_KANAL_POJAZD_LOG)
     if log_chan:
         emb_log = discord.Embed(title="✅ POJAZD ZAREJESTROWANY", color=discord.Color.green(), timestamp=datetime.now())
-        emb_log.add_field(name="Marka", value=data["brand"], inline=True)
+        emb_log.add_field(name="Marka", value=marka, inline=True)
         emb_log.add_field(name="Model", value=data["model"], inline=True)
         emb_log.add_field(name="Kolor", value=data["color"], inline=True)
         emb_log.add_field(name="Tablice", value=data["plate"], inline=False)
