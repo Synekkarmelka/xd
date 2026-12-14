@@ -15,7 +15,7 @@ except ImportError:
     pass
 
 # ==========================================================
-#                   KONFIGURACJA ID (POLACY RP)
+#                   KONFIGURACJA ID (Y RPPOLAC)
 # ==========================================================
 
 # --- WERYFIKACJA ---
@@ -703,7 +703,7 @@ async def ban(interaction: discord.Interaction):
 
 @bot.event
 async def on_ready():
-    await bot.change_presence(status=discord.Status.online, activity=discord.CustomActivity(name="Polacy RP"))
+    await bot.change_presence(status=discord.Status.online, activity=discord.CustomActivity(name="Zielona Góra RP"))
     print(f"✅ Bot Polacy RP zalogowany jako {bot.user}")
 
 bot_token = os.getenv("DISCORD") or os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN")
