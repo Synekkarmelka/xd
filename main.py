@@ -798,12 +798,6 @@ async def oglos(interaction: discord.Interaction, wiadomosc: str):
     await interaction.channel.send(content="@everyone", embed=embed)
     await interaction.response.send_message("✅ Ogłoszenie wysłane pomyślnie!", ephemeral=True)
 
-@bot.command()
-@commands.is_owner()
-async def sync(ctx):
-    await bot.tree.sync()
-    await ctx.send("✅!")
-
 @bot.event
 async def on_ready():
     print(f"✅ Bot {bot.user} online i gotowy do pracy.")
