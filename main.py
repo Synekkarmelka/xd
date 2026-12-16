@@ -6,6 +6,7 @@ import os
 import psycopg2
 import aiohttp
 import time
+import random
 
 try:
     from dotenv import load_dotenv
@@ -33,6 +34,45 @@ ID_KANAL_WYROK = 1579187066116247561
 ID_ROLA_BAN = 1579187063918694432
 ID_KANAL_BAN = 1579187067173208103
 
+ID_ROLA_RP = 1579187063989731441
+ID_KANAL_RP = 1579187065969451089
+GIF_START_RP = "https://cdn.discordapp.com/attachments/1436747265963327710/1582747003400618136/standard_19.gif?ex=6b23df83&is=6b228e03&hm=9c9943770fd8af9ba5b0f88e8c20b3ea57721053afe9df4f1a361d9dfc87b936&"
+GIF_END_RP = "https://cdn.discordapp.com/attachments/1436747265963327710/1582746988699455568/standard_20.gif?ex=6b23df80&is=6b228e00&hm=c7df5b1f581cd087687581bf2a1f68caf9bb7897899a34b46c9ebd93d16c1c86&"
+
+ID_KANAL_TRY = 1521465723887816796
+
+ID_ROLA_WARN = 1505624602104172706
+ID_KANAL_WARN_LOG = 1505624606831022157
+ID_KANAL_BAN_LISTA = 1571443333992284170
+
+ID_ROLA_ADMINISTRATOR_BAZA = 1582026922890764319
+ID_KANAL_NOTIF = 1579187068314190001
+
+# Hierarchia rang administracyjnych (od najniższej do najwyższej)
+ADMIN_RANKS = [
+    1579187063889330230, # Trail Support
+    1579187063889330231, # Support
+    1579187063889330232, # Head Support
+    1579187063889330235, # Trial moderator
+    1579187063889330236, # Moderator
+    1579187063918694430, # Head Moderator
+    1579187063918694433, # Trial Administrator
+    1579187063918694434, # Administrator
+    1579187063918694436  # Head Administrator
+]
+
+PLUS_ROLES = [
+    1579187063595737094, # 1 plus
+    1579187063595737093, # 2 plus
+    1579187063595737092  # 3 plus
+]
+
+MINUS_ROLES = [
+    1579187063595737090, # 1 minus
+    1579187063595737089, # 2 minus
+    1579187063595737088  # 3 minus
+]
+
 ROBLOX_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 pending_vehicle_images = {}
 
@@ -46,11 +86,13 @@ def init_db():
             cur.execute('''CREATE TABLE IF NOT EXISTS characters (id SERIAL PRIMARY KEY, user_id BIGINT, name TEXT, roblox TEXT, origin TEXT, age TEXT, dreams TEXT)''')
             cur.execute('''CREATE TABLE IF NOT EXISTS vehicles (id SERIAL PRIMARY KEY, char_id INTEGER REFERENCES characters(id) ON DELETE CASCADE, brand TEXT, plate TEXT, color TEXT, image_url TEXT)''')
             cur.execute('''CREATE TABLE IF NOT EXISTS verified_users (user_id BIGINT PRIMARY KEY, roblox_nick TEXT)''')
+            cur.execute("CREATE TABLE IF NOT EXISTS rp_state (id INT PRIMARY KEY, active BOOLEAN); INSERT INTO rp_state (id, active) VALUES (1, FALSE) ON CONFLICT DO NOTHING")
+            cur.execute("CREATE TABLE IF NOT EXISTS user_warns (user_id BIGINT PRIMARY KEY, count INT DEFAULT 0)")
             conn.commit(); cur.close(); conn.close()
             print("✅ Baza danych połączona.")
             return True
-        except:
-            print("⚠️ Czekam na bazę danych PostgreSQL...")
+        except Exception as e:
+            print(f"⚠️ Czekam na bazę danych PostgreSQL... Błąd: {e}")
             time.sleep(5)
     return False
 
@@ -87,6 +129,100 @@ def is_allowed_guild(interaction: discord.Interaction):
     if ALLOWED_GUILD_ID == 0:
         return True
     return interaction.guild_id == ALLOWED_GUILD_ID
+
+# Helpery do Plusów i Minusów oraz Awansów i Degradacji
+def get_plus_minus_value(member: discord.Member):
+    for idx, r_id in enumerate(MINUS_ROLES):
+        if member.get_role(r_id):
+            return -(idx + 1)
+    for idx, r_id in enumerate(PLUS_ROLES):
+        if member.get_role(r_id):
+            return idx + 1
+    return 0
+
+async def set_plus_minus_value(member: discord.Member, value: int):
+    to_remove = []
+    for r_id in PLUS_ROLES + MINUS_ROLES:
+        role = member.guild.get_role(r_id)
+        if role and role in member.roles:
+            to_remove.append(role)
+    if to_remove:
+        await member.remove_roles(*to_remove)
+    
+    if value != 0:
+        if value > 0:
+            target_role_id = PLUS_ROLES[value - 1]
+        else:
+            target_role_id = MINUS_ROLES[abs(value) - 1]
+        role = member.guild.get_role(target_role_id)
+        if role:
+            await member.add_roles(role)
+
+async def promote_member(interaction: discord.Interaction, member: discord.Member):
+    current_idx = -1
+    for idx, r_id in enumerate(ADMIN_RANKS):
+        if member.get_role(r_id):
+            current_idx = idx
+    
+    if current_idx == -1:
+        return False, "Obywatel nie posiada ról z hierarchii administracji!"
+    
+    if current_idx == len(ADMIN_RANKS) - 1:
+        return False, f"Obywatel ma już najwyższą rangę ({member.guild.get_role(ADMIN_RANKS[-1]).name})!"
+    
+    old_role_id = ADMIN_RANKS[current_idx]
+    new_role_id = ADMIN_RANKS[current_idx + 1]
+    
+    old_role = member.guild.get_role(old_role_id)
+    new_role = member.guild.get_role(new_role_id)
+    
+    if old_role and old_role in member.roles:
+        await member.remove_roles(old_role)
+    if new_role:
+        await member.add_roles(new_role)
+        
+    return True, f"Obywatel {member.mention} został awansowany z **{old_role.name if old_role else 'Brak'}** na **{new_role.name}**!"
+
+async def demote_member(interaction: discord.Interaction, member: discord.Member, triggered_by_minus=False):
+    current_idx = -1
+    for idx, r_id in enumerate(ADMIN_RANKS):
+        if member.get_role(r_id):
+            current_idx = idx
+            
+    if current_idx == -1:
+        return False, "Obywatel nie posiada ról z hierarchii administracji!"
+        
+    if current_idx == 0:
+        trail_support_role = member.guild.get_role(ADMIN_RANKS[0])
+        base_admin_role = member.guild.get_role(ID_ROLA_ADMINISTRATOR_BAZA)
+        
+        roles_to_remove = []
+        if trail_support_role and trail_support_role in member.roles:
+            roles_to_remove.append(trail_support_role)
+        if base_admin_role and base_admin_role in member.roles:
+            roles_to_remove.append(base_admin_role)
+            
+        if roles_to_remove:
+            await member.remove_roles(*roles_to_remove)
+            
+        channel = member.guild.get_channel(ID_KANAL_NOTIF)
+        if channel:
+            await channel.send(f"⚠️ **Usunięcie z Administracji**\nAdministrator {member.mention} otrzymał 3 minusy i został pozbawiony roli administracyjnej!")
+            
+        return True, f"Obywatel {member.mention} został usunięty z administracji z powodu zbyt dużej ilości minusów lub degradacji poniżej rangi Trial Support!"
+        
+    old_role_id = ADMIN_RANKS[current_idx]
+    new_role_id = ADMIN_RANKS[current_idx - 1]
+    
+    old_role = member.guild.get_role(old_role_id)
+    new_role = member.guild.get_role(new_role_id)
+    
+    if old_role and old_role in member.roles:
+        await member.remove_roles(old_role)
+    if new_role:
+        await member.add_roles(new_role)
+        
+    return True, f"Obywatel {member.mention} został zdegradowany z **{old_role.name if old_role else 'Brak'}** do rangi **{new_role.name}**!"
 
 # ==========================================================
 #                   WIDOKI I PANELE
@@ -534,9 +670,143 @@ async def ban(interaction: discord.Interaction):
 
     await interaction.response.send_modal(BModal())
 
+@bot.tree.command(name="rp", description="Zarządzaj sesją Roleplay")
+@app_commands.choices(akcja=[app_commands.Choice(name="Start RP", value="start"), app_commands.Choice(name="End RP", value="end")])
+async def rp(interaction: discord.Interaction, akcja: app_commands.Choice[str]):
+    if interaction.guild.get_role(ID_ROLA_RP) not in interaction.user.roles: return await interaction.response.send_message("❌ Brak uprawnień.", ephemeral=True)
+    conn = get_db_conn(); cur = conn.cursor()
+    cur.execute("UPDATE rp_state SET active = %s WHERE id = 1", (akcja.value == "start",))
+    conn.commit(); cur.close(); conn.close()
+    embed = discord.Embed(title=f"{'🎭 START' if akcja.value=='start' else '🛑 KONIEC'} ROLEPLAY", color=discord.Color.green() if akcja.value=="start" else discord.Color.red())
+    embed.set_image(url=GIF_START_RP if akcja.value=="start" else GIF_END_RP)
+    await interaction.guild.get_channel(ID_KANAL_RP).send(content="@everyone" if akcja.value=="start" else "", embed=embed)
+    await interaction.response.send_message(f"✅ RP {akcja.value}.", ephemeral=True)
+
+@bot.tree.command(name="try", description="Wykonaj akcję losową /try")
+async def try_cmd(interaction: discord.Interaction, wiadomosc: str):
+    if interaction.channel_id != ID_KANAL_TRY: return await interaction.response.send_message("❌ Zły kanał.", ephemeral=True)
+    res = random.choice(["UDANE", "NIEUDANE"])
+    color = discord.Color.green() if res == "UDANE" else discord.Color.red()
+    embed = discord.Embed(title=f"🎲 Próba: {res}", description=f"{interaction.user.mention} {wiadomosc}", color=color)
+    await interaction.response.send_message(content=interaction.user.mention, embed=embed)
+
+@bot.tree.command(name="warn", description="Nadaj warn użytkownikowi")
+async def warn(interaction: discord.Interaction, osoba: discord.Member):
+    if interaction.guild.get_role(ID_ROLA_WARN) not in interaction.user.roles: return await interaction.response.send_message("❌ Brak uprawnień.", ephemeral=True)
+    conn = get_db_conn(); cur = conn.cursor()
+    cur.execute("INSERT INTO user_warns (user_id, count) VALUES (%s, 1) ON CONFLICT (user_id) DO UPDATE SET count = user_warns.count + 1 RETURNING count", (osoba.id,))
+    c = cur.fetchone()[0]; conn.commit(); cur.close(); conn.close()
+    if c >= 4: await interaction.guild.get_channel(ID_KANAL_BAN_LISTA).send(f"🚨 {osoba.mention} ma 4 warny!")
+    log_emb = discord.Embed(title="⚠️ NADANO OSTRZEŻENIE", description=f"Ukarany: {osoba.mention}\nStatus: {c}/4", color=discord.Color.orange())
+    await interaction.guild.get_channel(ID_KANAL_WARN_LOG).send(embed=log_emb)
+    await interaction.response.send_message(f"✅ Nadano warna ({c}/4).", ephemeral=True)
+
+@bot.tree.command(name="plus-minus", description="Dodaj plusa lub minusa członkowi administracji")
+@app_commands.describe(osoba="Użytkownik administracji", akcja="Plus lub Minus")
+@app_commands.choices(akcja=[
+    app_commands.Choice(name="Plus", value="plus"),
+    app_commands.Choice(name="Minus", value="minus")
+])
+@app_commands.check(is_allowed_guild)
+async def plus_minus(interaction: discord.Interaction, osoba: discord.Member, akcja: app_commands.Choice[str]):
+    if not interaction.user.guild_permissions.administrator:
+        return await interaction.response.send_message("❌ Brak uprawnień do użycia tej komendy!", ephemeral=True)
+        
+    base_admin_role = interaction.guild.get_role(ID_ROLA_ADMINISTRATOR_BAZA)
+    if not base_admin_role or base_admin_role not in osoba.roles:
+        return await interaction.response.send_message("❌ Możesz zarządzać plusami/minusami tylko dla członków administracji!", ephemeral=True)
+        
+    await interaction.response.defer(ephemeral=False)
+    
+    current_val = get_plus_minus_value(osoba)
+    
+    if akcja.value == "plus":
+        new_val = current_val + 1
+        if new_val == 3:
+            success, msg = await promote_member(interaction, osoba)
+            await set_plus_minus_value(osoba, 0)
+            if success:
+                await interaction.followup.send(f"✅ {osoba.mention} otrzymał trzeciego plusa i awansował!\n{msg}")
+            else:
+                await set_plus_minus_value(osoba, 2)
+                await interaction.followup.send(f"❌ Awans nie powiódł się: {msg}. Pozostawiono 2 plusy.")
+        else:
+            await set_plus_minus_value(osoba, new_val)
+            await interaction.followup.send(f"✅ Dodano plusa dla {osoba.mention}. Nowy stan plusów/minusów: {new_val}")
+            
+    elif akcja.value == "minus":
+        new_val = current_val - 1
+        if new_val == -3:
+            success, msg = await demote_member(interaction, osoba, triggered_by_minus=True)
+            await set_plus_minus_value(osoba, 0)
+            if success:
+                await interaction.followup.send(f"✅ {osoba.mention} otrzymał trzeciego minusa i został zdegradowany/usunięty!\n{msg}")
+            else:
+                await interaction.followup.send(f"❌ Degradacja nie powiodła się: {msg}.")
+        else:
+            await set_plus_minus_value(osoba, new_val)
+            await interaction.followup.send(f"✅ Dodano minusa dla {osoba.mention}. Nowy stan plusów/minusów: {new_val}")
+
+@bot.tree.command(name="awans-degrad", description="Awansuj lub zdegraduj członka administracji")
+@app_commands.describe(osoba="Użytkownik administracji", akcja="Awans lub Degradacja")
+@app_commands.choices(akcja=[
+    app_commands.Choice(name="Awans", value="awans"),
+    app_commands.Choice(name="Degradacja", value="degrad")
+])
+@app_commands.check(is_allowed_guild)
+async def awans_degrad(interaction: discord.Interaction, osoba: discord.Member, akcja: app_commands.Choice[str]):
+    if not interaction.user.guild_permissions.administrator:
+        return await interaction.response.send_message("❌ Brak uprawnień do użycia tej komendy!", ephemeral=True)
+        
+    base_admin_role = interaction.guild.get_role(ID_ROLA_ADMINISTRATOR_BAZA)
+    if not base_admin_role or base_admin_role not in osoba.roles:
+        return await interaction.response.send_message("❌ Ten użytkownik nie należy do administracji!", ephemeral=True)
+        
+    await interaction.response.defer(ephemeral=False)
+    
+    if akcja.value == "awans":
+        success, msg = await promote_member(interaction, osoba)
+        if success:
+            await set_plus_minus_value(osoba, 0)
+            await interaction.followup.send(f"✅ Pomyślnie awansowano!\n{msg}")
+        else:
+            await interaction.followup.send(f"❌ Błąd: {msg}")
+            
+    elif akcja.value == "degrad":
+        success, msg = await demote_member(interaction, osoba)
+        if success:
+            await set_plus_minus_value(osoba, 0)
+            await interaction.followup.send(f"✅ Pomyślnie zdegradowano!\n{msg}")
+        else:
+            await interaction.followup.send(f"❌ Błąd: {msg}")
+
+@bot.tree.command(name="oglos", description="Wysyła ogłoszenie z pingiem @everyone")
+@app_commands.describe(wiadomosc="Treść ogłoszenia do wysłania")
+@app_commands.check(is_allowed_guild)
+async def oglos(interaction: discord.Interaction, wiadomosc: str):
+    if not interaction.user.guild_permissions.administrator:
+        return await interaction.response.send_message("❌ Brak uprawnień do użycia tej komendy!", ephemeral=True)
+    
+    embed = discord.Embed(
+        title="📢 OGŁOSZENIE",
+        description=wiadomosc,
+        color=discord.Color.blue(),
+        timestamp=datetime.now()
+    )
+    embed.set_footer(text="Zielona Góra RP")
+    
+    await interaction.channel.send(content="@everyone", embed=embed)
+    await interaction.response.send_message("✅ Ogłoszenie wysłane pomyślnie!", ephemeral=True)
+
+@bot.command()
+@commands.is_owner()
+async def sync(ctx):
+    await bot.tree.sync()
+    await ctx.send("✅!")
+
 @bot.event
 async def on_ready():
-    print(f"✅ Bot Zielona Góra RP online jako {bot.user}")
+    print(f"✅ Bot {bot.user} online i gotowy do pracy.")
 
 bot_token = os.getenv("DISCORD") or os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN")
 if not bot_token:
