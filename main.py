@@ -85,6 +85,10 @@ def init_db():
             conn = get_db_conn(); cur = conn.cursor()
             cur.execute('''CREATE TABLE IF NOT EXISTS characters (id SERIAL PRIMARY KEY, user_id BIGINT, name TEXT, roblox TEXT, origin TEXT, age TEXT, dreams TEXT)''')
             cur.execute('''CREATE TABLE IF NOT EXISTS vehicles (id SERIAL PRIMARY KEY, char_id INTEGER REFERENCES characters(id) ON DELETE CASCADE, brand TEXT, plate TEXT, color TEXT, image_url TEXT)''')
+            try:
+                cur.execute('''ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS image_url TEXT''')
+            except Exception:
+                pass
             cur.execute('''CREATE TABLE IF NOT EXISTS verified_users (user_id BIGINT PRIMARY KEY, roblox_nick TEXT)''')
             cur.execute("CREATE TABLE IF NOT EXISTS rp_state (id INT PRIMARY KEY, active BOOLEAN); INSERT INTO rp_state (id, active) VALUES (1, FALSE) ON CONFLICT DO NOTHING")
             cur.execute("CREATE TABLE IF NOT EXISTS user_warns (user_id BIGINT PRIMARY KEY, count INT DEFAULT 0)")
@@ -396,39 +400,10 @@ bot = MyBot()
 @bot.command(name="sync")
 @commands.has_permissions(administrator=True)
 async def sync_cmd(ctx):
-    # Usunięcie zduplikowanych tożsamości
-    conn = get_db_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute("""
-            DELETE FROM characters a
-            USING characters b
-            WHERE a.id > b.id
-              AND a.user_id = b.user_id
-              AND a.name = b.name;
-        """)
-        cur.execute("""
-            DELETE FROM characters
-            WHERE id IN (
-                SELECT id FROM (
-                    SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY id ASC) as rn
-                    FROM characters
-                ) t WHERE t.rn > 2
-            );
-        """)
-        conn.commit()
-        db_cleanup_status = "✅ Baza danych została oczyszczona ze zduplikowanych dowodów!"
-    except Exception as e:
-        conn.rollback()
-        db_cleanup_status = f"❌ Wystąpił błąd przy oczyszczaniu bazy: {e}"
-    finally:
-        cur.close()
-        conn.close()
-
     await bot.http.bulk_upsert_global_commands(bot.user.id, [])
     bot.tree.copy_global_to(guild=ctx.guild)
     synced = await bot.tree.sync(guild=ctx.guild)
-    await ctx.send(f"✅ Zsynchronizowano {len(synced)} komend. Duplikaty zostały usunięte.\n{db_cleanup_status}")
+    await ctx.send(f"✅ Zsynchronizowano {len(synced)} komend. Duplikaty zostały usunięte.")
 
 # ==========================================================
 #                   KOMENDY UKOŚNIKOWE I TEKSTOWE
@@ -453,7 +428,6 @@ async def urzad(interaction: discord.Interaction):
 @bot.tree.command(name="rejestracja", description="Wysyła panel rejestracji pojazdów")
 @app_commands.check(is_allowed_guild)
 async def rejestracja(interaction: discord.Interaction):
-    # Usunięto ograniczenie do roli administratora, aby każdy gracz mógł wysłać panel
     target_chan = interaction.guild.get_channel(ID_KANAL_REJESTRACJA)
     if not target_chan:
         return await interaction.response.send_message("❌ Kanał rejestracji nie istnieje!", ephemeral=True)
