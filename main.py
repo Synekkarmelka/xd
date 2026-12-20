@@ -278,24 +278,41 @@ class UrzadView(discord.ui.View):
             cechy = discord.ui.TextInput(label="Marzenia i Cechy", style=discord.TextStyle.paragraph)
 
             async def on_submit(self, mi: discord.Interaction):
+                await mi.response.defer(ephemeral=True)
+                
                 c = get_db_conn(); cu = c.cursor()
+                cu.execute("SELECT count(*) FROM characters WHERE user_id = %s", (mi.user.id,))
+                if cu.fetchone()[0] >= 2:
+                    cu.close(); c.close()
+                    return await mi.followup.send("❌ Masz już limit 2 postaci!", ephemeral=True)
+                
                 cu.execute("SELECT roblox_nick FROM verified_users WHERE user_id = %s", (mi.user.id,))
                 res = cu.fetchone()
-                if not res: return await mi.response.send_message("❌ Najpierw zweryfikuj konto Roblox!", ephemeral=True)
+                if not res: 
+                    cu.close(); c.close()
+                    return await mi.followup.send("❌ Najpierw zweryfikuj konto Roblox!", ephemeral=True)
+                
                 r_nick = res[0]
                 cu.execute("INSERT INTO characters (user_id, name, roblox, origin, age, dreams) VALUES (%s,%s,%s,%s,%s,%s)", (mi.user.id, self.imie.value, r_nick, self.poch.value, self.wiek.value, self.cechy.value))
-                c.commit(); cu.close(); cu.close()
+                c.commit(); cu.close(); c.close()
                 await update_character_roles(mi.user)
+                
+                _, _, avatar_url = await get_roblox_user_info(r_nick)
                 
                 log = mi.guild.get_channel(ID_KANAL_DOWOD_LOG)
                 if log:
-                    le = discord.Embed(title="🪪 URZĄD MIASTA - NOWY DOWÓD", color=discord.Color.blue(), timestamp=datetime.now())
-                    le.add_field(name="Obywatel", value=mi.user.mention, inline=True)
-                    le.add_field(name="Postać", value=self.imie.value, inline=True)
-                    le.add_field(name="Wiek", value=self.wiek.value, inline=True)
-                    le.set_footer(text="Urząd Miejski Zielona Góra RP")
+                    le = discord.Embed(title="🪪 Nowy Dowód Tożsamości", color=discord.Color.blue(), timestamp=datetime.now())
+                    le.add_field(name="Obywatel", value=mi.user.mention, inline=False)
+                    le.add_field(name="Imię i nazwisko", value=self.imie.value, inline=True)
+                    le.add_field(name="Nick Roblox", value=r_nick, inline=True)
+                    le.add_field(name="Pochodzenie", value=self.poch.value, inline=True)
+                    le.add_field(name="Wiek", value=self.wiek.value, inline=False)
+                    le.add_field(name="Marzenia", value=self.cechy.value, inline=False)
+                    le.set_footer(text="Urząd Miasta • Zielona Góra RP")
+                    if avatar_url:
+                        le.set_thumbnail(url=avatar_url)
                     await log.send(embed=le)
-                await mi.response.send_message("✅ Pomyślnie utworzono postać!", ephemeral=True)
+                await mi.followup.send("✅ Pomyślnie utworzono postać!", ephemeral=True)
         await i.response.send_modal(CreateModal())
 
     @discord.ui.button(label="Moje dane", style=discord.ButtonStyle.secondary, emoji="📋", custom_id="u_dane")
@@ -377,10 +394,39 @@ bot = MyBot()
 @bot.command(name="sync")
 @commands.has_permissions(administrator=True)
 async def sync_cmd(ctx):
+    # Usunięcie zduplikowanych tożsamości
+    conn = get_db_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            DELETE FROM characters a
+            USING characters b
+            WHERE a.id > b.id
+              AND a.user_id = b.user_id
+              AND a.name = b.name;
+        """)
+        cur.execute("""
+            DELETE FROM characters
+            WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY id ASC) as rn
+                    FROM characters
+                ) t WHERE t.rn > 2
+            );
+        """)
+        conn.commit()
+        db_cleanup_status = "✅ Baza danych została oczyszczona ze zduplikowanych dowodów!"
+    except Exception as e:
+        conn.rollback()
+        db_cleanup_status = f"❌ Wystąpił błąd przy oczyszczaniu bazy: {e}"
+    finally:
+        cur.close()
+        conn.close()
+
     await bot.http.bulk_upsert_global_commands(bot.user.id, [])
     bot.tree.copy_global_to(guild=ctx.guild)
     synced = await bot.tree.sync(guild=ctx.guild)
-    await ctx.send(f"✅ Zsynchronizowano {len(synced)} komend. Duplikaty zostały usunięte.")
+    await ctx.send(f"✅ Zsynchronizowano {len(synced)} komend. Duplikaty zostały usunięte.\n{db_cleanup_status}")
 
 # ==========================================================
 #                   KOMENDY UKOŚNIKOWE I TEKSTOWE
@@ -797,6 +843,71 @@ async def oglos(interaction: discord.Interaction, wiadomosc: str):
     
     await interaction.channel.send(content="@everyone", embed=embed)
     await interaction.response.send_message("✅ Ogłoszenie wysłane pomyślnie!", ephemeral=True)
+
+@bot.tree.command(name="lista-administracji", description="Wysyła aktualną listę administracji")
+@app_commands.check(is_allowed_guild)
+async def lista_administracji(interaction: discord.Interaction):
+    if not interaction.user.guild_permissions.administrator:
+        return await interaction.response.send_message("❌ Brak uprawnień!", ephemeral=True)
+
+    await interaction.response.defer(ephemeral=True)
+    target_channel = interaction.guild.get_channel(1584259094456438945)
+    if not target_channel:
+        return await interaction.followup.send("❌ Kanał do listy administracji nie istnieje!", ephemeral=True)
+
+    # Definicja ról administracji z podziałem na kategorie i stopnie
+    categories = {
+        "==( 🛡️・Zarząd ADM・ 🛡️ )==": [
+            (1579187063989731438, "Project Leader"),
+            (1579187063989731440, "Founder"),
+            (1579187063989731439, "Owner"),
+            (1583249839851053087, "Koalicja Obywatelska [TECHNIK]"),
+            (1579187063939407890, "Management"),
+            (1579187063939407888, "Trial Management"),
+            (1579187063939407887, "Opiekun Administracji"),
+            (1579187063939407882, "Community Manager")
+        ],
+        "==( 🛡️・Administratorzy・ 🛡️ )==": [
+            (1579187063918694436, "Head Administrator"),
+            (1579187063918694434, "Administrator"),
+            (1579187063918694433, "Trial Administrator")
+        ],
+        "==( 🛡️・Moderacja・ 🛡️ )==": [
+            (1579187063918694430, "Head Moderator"),
+            (1579187063889330236, "Moderator"),
+            (1579187063889330235, "Trial Moderator")
+        ],
+        "==( 🛡️・Support・ 🛡️ )==": [
+            (1579187063889330232, "Head Support"),
+            (1579187063889330231, "Support"),
+            (1579187063889330230, "Trial Support")
+        ]
+    }
+
+    embed = discord.Embed(
+        title="🛡️ EKIPA ADMINISTRACYJNA - ZIELONA GÓRA RP",
+        description="Spis aktualnych osób piastujących stanowiska administracyjne na naszym projekcie.",
+        color=discord.Color.blue(),
+        timestamp=datetime.now()
+    )
+    embed.set_footer(text="Zielona Góra RP • Spis Administracji")
+
+    for cat_name, roles in categories.items():
+        cat_content = ""
+        for role_id, role_title in roles:
+            role = interaction.guild.get_role(role_id)
+            if role:
+                members_with_role = role.members
+                if members_with_role:
+                    mentions = " ".join([m.mention for m in members_with_role])
+                    cat_content += f"**{role_title}**:\n{mentions}\n"
+        
+        if not cat_content:
+            cat_content = "*Brak obsady*"
+        embed.add_field(name=cat_name, value=cat_content, inline=False)
+
+    await target_channel.send(embed=embed)
+    await interaction.followup.send(f"✅ Pomyślnie wysłano listę administracji na kanał {target_channel.mention}!", ephemeral=True)
 
 @bot.event
 async def on_ready():
