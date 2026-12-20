@@ -279,40 +279,42 @@ class UrzadView(discord.ui.View):
 
             async def on_submit(self, mi: discord.Interaction):
                 await mi.response.defer(ephemeral=True)
-                
-                c = get_db_conn(); cu = c.cursor()
-                cu.execute("SELECT count(*) FROM characters WHERE user_id = %s", (mi.user.id,))
-                if cu.fetchone()[0] >= 2:
-                    cu.close(); c.close()
-                    return await mi.followup.send("❌ Masz już limit 2 postaci!", ephemeral=True)
-                
-                cu.execute("SELECT roblox_nick FROM verified_users WHERE user_id = %s", (mi.user.id,))
-                res = cu.fetchone()
-                if not res: 
-                    cu.close(); c.close()
-                    return await mi.followup.send("❌ Najpierw zweryfikuj konto Roblox!", ephemeral=True)
-                
-                r_nick = res[0]
-                cu.execute("INSERT INTO characters (user_id, name, roblox, origin, age, dreams) VALUES (%s,%s,%s,%s,%s,%s)", (mi.user.id, self.imie.value, r_nick, self.poch.value, self.wiek.value, self.cechy.value))
-                c.commit(); cu.close(); c.close()
-                await update_character_roles(mi.user)
-                
-                _, _, avatar_url = await get_roblox_user_info(r_nick)
-                
-                log = mi.guild.get_channel(ID_KANAL_DOWOD_LOG)
-                if log:
-                    le = discord.Embed(title="🪪 Nowy Dowód Tożsamości", color=discord.Color.blue(), timestamp=datetime.now())
-                    le.add_field(name="Obywatel", value=mi.user.mention, inline=False)
-                    le.add_field(name="Imię i nazwisko", value=self.imie.value, inline=True)
-                    le.add_field(name="Nick Roblox", value=r_nick, inline=True)
-                    le.add_field(name="Pochodzenie", value=self.poch.value, inline=True)
-                    le.add_field(name="Wiek", value=self.wiek.value, inline=False)
-                    le.add_field(name="Marzenia", value=self.cechy.value, inline=False)
-                    le.set_footer(text="Urząd Miasta • Zielona Góra RP")
-                    if avatar_url:
-                        le.set_thumbnail(url=avatar_url)
-                    await log.send(embed=le)
-                await mi.followup.send("✅ Pomyślnie utworzono postać!", ephemeral=True)
+                try:
+                    c = get_db_conn(); cu = c.cursor()
+                    cu.execute("SELECT count(*) FROM characters WHERE user_id = %s", (mi.user.id,))
+                    if cu.fetchone()[0] >= 2:
+                        cu.close(); c.close()
+                        return await mi.followup.send("❌ Masz już limit 2 postaci!", ephemeral=True)
+                    
+                    cu.execute("SELECT roblox_nick FROM verified_users WHERE user_id = %s", (mi.user.id,))
+                    res = cu.fetchone()
+                    if not res: 
+                        cu.close(); c.close()
+                        return await mi.followup.send("❌ Najpierw zweryfikuj konto Roblox!", ephemeral=True)
+                    
+                    r_nick = res[0]
+                    cu.execute("INSERT INTO characters (user_id, name, roblox, origin, age, dreams) VALUES (%s,%s,%s,%s,%s,%s)", (mi.user.id, self.imie.value, r_nick, self.poch.value, self.wiek.value, self.cechy.value))
+                    c.commit(); cu.close(); c.close()
+                    await update_character_roles(mi.user)
+                    
+                    _, _, avatar_url = await get_roblox_user_info(r_nick)
+                    
+                    log = mi.guild.get_channel(ID_KANAL_DOWOD_LOG)
+                    if log:
+                        le = discord.Embed(title="🪪 Nowy Dowód Tożsamości", color=discord.Color.blue(), timestamp=datetime.now())
+                        le.add_field(name="Obywatel", value=mi.user.mention, inline=False)
+                        le.add_field(name="Imię i nazwisko", value=self.imie.value, inline=True)
+                        le.add_field(name="Nick Roblox", value=r_nick, inline=True)
+                        le.add_field(name="Pochodzenie", value=self.poch.value, inline=True)
+                        le.add_field(name="Wiek", value=self.wiek.value, inline=False)
+                        le.add_field(name="Marzenia", value=self.cechy.value, inline=False)
+                        le.set_footer(text="Urząd Miasta • Zielona Góra RP")
+                        if avatar_url:
+                            le.set_thumbnail(url=avatar_url)
+                        await log.send(embed=le)
+                    await mi.followup.send("✅ Pomyślnie utworzono postać!", ephemeral=True)
+                except Exception as e:
+                    await mi.followup.send(f"❌ Wystąpił błąd w urzędzie: {e}", ephemeral=True)
         await i.response.send_modal(CreateModal())
 
     @discord.ui.button(label="Moje dane", style=discord.ButtonStyle.secondary, emoji="📋", custom_id="u_dane")
@@ -451,38 +453,45 @@ async def urzad(interaction: discord.Interaction):
 @bot.tree.command(name="rejestracja", description="Wysyła panel rejestracji pojazdów")
 @app_commands.check(is_allowed_guild)
 async def rejestracja(interaction: discord.Interaction):
-    if not interaction.user.guild_permissions.administrator: return
+    # Usunięto ograniczenie do roli administratora, aby każdy gracz mógł wysłać panel
+    target_chan = interaction.guild.get_channel(ID_KANAL_REJESTRACJA)
+    if not target_chan:
+        return await interaction.response.send_message("❌ Kanał rejestracji nie istnieje!", ephemeral=True)
+
     embed = discord.Embed(title="🚗 REJESTR POJAZDÓW", description="Wypełnij formularz, a następnie dodaj zdjęcie przez `/dodaj_zdjecie`.", color=discord.Color.green())
-    await interaction.channel.send(embed=embed, view=RejestracjaView())
-    await interaction.response.send_message("✅ Panel rejestracji pojazdów został wysłany.", ephemeral=True)
+    await target_chan.send(embed=embed, view=RejestracjaView())
+    await interaction.response.send_message("✅ Panel rejestracji pojazdów został wysłany na odpowiedni kanał.", ephemeral=True)
 
 @bot.tree.command(name="dodaj_zdjecie", description="Dodaj zdjęcie załącznikiem do pojazdu")
 @app_commands.describe(plik="Załącz plik zdjęcia pojazdu")
 @app_commands.check(is_allowed_guild)
 async def dodaj_zdjecie(interaction: discord.Interaction, plik: discord.Attachment):
     await interaction.response.defer(ephemeral=True)
-    data = pending_vehicle_images.get(interaction.user.id)
-    if not data:
-        return await interaction.followup.send("❌ Nie masz wypełnionego formularza rejestracji auta!", ephemeral=True)
+    try:
+        data = pending_vehicle_images.get(interaction.user.id)
+        if not data:
+            return await interaction.followup.send("❌ Nie masz wypełnionego formularza rejestracji auta!", ephemeral=True)
 
-    conn = get_db_conn(); cur = conn.cursor()
-    cur.execute("INSERT INTO vehicles (char_id, brand, plate, color, image_url) VALUES (%s, %s, %s, %s, %s)", 
-                (data["cid"], data["ma"], data["ta"], data["ko"], plik.url))
-    conn.commit(); cur.close(); conn.close()
+        conn = get_db_conn(); cur = conn.cursor()
+        cur.execute("INSERT INTO vehicles (char_id, brand, plate, color, image_url) VALUES (%s, %s, %s, %s, %s)", 
+                    (data["cid"], data["ma"], data["ta"], data["ko"], plik.url))
+        conn.commit(); cur.close(); conn.close()
 
-    log_chan = interaction.guild.get_channel(ID_KANAL_POJAZD_LOG)
-    if log_chan:
-        emb_log = discord.Embed(title="✅ POJAZD ZAREJESTROWANY", color=discord.Color.green(), timestamp=datetime.now())
-        emb_log.add_field(name="Właściciel", value=data["owner"], inline=True)
-        emb_log.add_field(name="Pojazd", value=data["ma"], inline=True)
-        emb_log.add_field(name="Kolor", value=data["ko"], inline=True)
-        emb_log.add_field(name="Tablice", value=f"`{data['ta']}`", inline=False)
-        emb_log.set_image(url=plik.url)
-        emb_log.set_footer(text="Wydział Komunikacji • Zielona Góra RP")
-        await log_chan.send(embed=emb_log)
+        log_chan = interaction.guild.get_channel(ID_KANAL_POJAZD_LOG)
+        if log_chan:
+            emb_log = discord.Embed(title="✅ POJAZD ZAREJESTROWANY", color=discord.Color.green(), timestamp=datetime.now())
+            emb_log.add_field(name="Właściciel", value=data["owner"], inline=True)
+            emb_log.add_field(name="Pojazd", value=data["ma"], inline=True)
+            emb_log.add_field(name="Kolor", value=data["ko"], inline=True)
+            emb_log.add_field(name="Tablice", value=f"`{data['ta']}`", inline=False)
+            emb_log.set_image(url=plik.url)
+            emb_log.set_footer(text="Wydział Komunikacji • Zielona Góra RP")
+            await log_chan.send(embed=emb_log)
 
-    del pending_vehicle_images[interaction.user.id]
-    await interaction.followup.send("✅ Zdjęcie zostało dodane i pojazd pomyślnie zarejestrowany!", ephemeral=True)
+        del pending_vehicle_images[interaction.user.id]
+        await interaction.followup.send("✅ Zdjęcie zostało dodane i pojazd pomyślnie zarejestrowany!", ephemeral=True)
+    except Exception as e:
+        await interaction.followup.send(f"❌ Wystąpił błąd podczas dodawania zdjęcia: {e}", ephemeral=True)
 
 @bot.tree.command(name="dowod", description="Zarządzaj kartami tożsamości")
 @app_commands.choices(opcja=[
